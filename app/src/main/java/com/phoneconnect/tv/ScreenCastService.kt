@@ -103,6 +103,7 @@ class ScreenCastService : Service() {
                     try {
                         s.connect()
                         main.post {
+                            if (!isRunning) { s.close(); return@post }
                             try {
                                 startCapture(mp, direct = true, deviceName = name)
                                 CastManager.directStarted(id, name)
