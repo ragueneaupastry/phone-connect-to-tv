@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 
 class MainActivity : ComponentActivity() {
 
@@ -51,15 +52,11 @@ class MainActivity : ComponentActivity() {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         Prefs.load(this)
         CastManager.init(this)
         autoRequested = intent?.getBooleanExtra(EXTRA_AUTO, false) == true
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
         val actions = UiActions(
             connect = ::connectScreen,
             sendFile = ::pickFile,
@@ -68,6 +65,14 @@ class MainActivity : ComponentActivity() {
             native = ::openNativeCast,
             wifiOk = { NetUtils.isOnWifi(this) },
             vpnOn = { NetUtils.usesVpn(this) },
+            finishOnboarding = {
+                Prefs.onboarded = true
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            },
+            openUrl = { url -> try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) { } },
+            version = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (_: Exception) { "" },
         )
         setContent {
             val casting = CastManager.state == CastState.CASTING
@@ -80,7 +85,7 @@ class MainActivity : ComponentActivity() {
             val devicesCount = CastManager.devices.size
             LaunchedEffect(devicesCount, autoRequested) {
                 val last = CastManager.lastDeviceId
-                if (!autoDone && (autoRequested || Prefs.autoConnect) && last != null &&
+                if (!autoDone && Prefs.onboarded && (autoRequested || Prefs.autoConnect) && last != null &&
                     CastManager.state != CastState.CASTING && CastManager.devices.any { it.id == last }
                 ) {
                     autoDone = true

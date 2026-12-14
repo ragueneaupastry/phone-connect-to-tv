@@ -40,9 +40,13 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Phone Connect to TV v1.0.${{ github.run_number }}
+          tag_name: v2.0.${{ github.run_number }}
+          name: Phone Connect to TV 2.0 (build ${{ github.run_number }})
           body: |
-            APK prêt à installer : télécharge **PhoneConnectToTV.apk** ci-dessous, ouvre-le sur ton téléphone Android et autorise l'installation.
+            **Phone Connect to TV 2.0** — version finale.
+
+            Téléchargez **PhoneConnectToTV.apk** ci-dessous, ouvrez-le sur votre téléphone Android et autorisez l'installation. S'installe par-dessus les versions précédentes.
+
+            Nouvelle identité visuelle complète (logo, icône, écran de lancement, typographies Sora & Inter), présentation au premier lancement, diffusion jusqu'à 1440p 60 ips avec le son sur la TV, réglages complets et tuile de réglages rapides.
           files: PhoneConnectToTV.apk
           make_latest: true

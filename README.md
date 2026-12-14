@@ -1,4 +1,6 @@
-# 📺 Phone Connect to TV
+<p align="center"><img src="docs/banner.svg" alt="Phone Connect to TV" width="100%"></p>
+
+# Phone Connect to TV
 
 Application Android simple, style Google Home, pour **afficher l'écran de votre téléphone sur votre Google TV / Chromecast en un clic** — sans code, sans QR code.
 

@@ -18,6 +18,7 @@ object Prefs {
     private val _cinema = mutableStateOf(true)
     private val _auto = mutableStateOf(false)
     private val _keepOn = mutableStateOf(true)
+    private val _onboarded = mutableStateOf(false)
 
     fun load(ctx: Context) {
         if (sp != null) return
@@ -32,6 +33,7 @@ object Prefs {
         _cinema.value = p.getBoolean("cinema", true)
         _auto.value = p.getBoolean("auto", false)
         _keepOn.value = p.getBoolean("keepOn", true)
+        _onboarded.value = p.getBoolean("onboarded", false)
     }
 
     private fun put(k: String, v: Int) { sp?.edit()?.putInt(k, v)?.apply() }
@@ -46,6 +48,8 @@ object Prefs {
     var cinema: Boolean get() = _cinema.value; set(v) { _cinema.value = v; put("cinema", v) }
     var autoConnect: Boolean get() = _auto.value; set(v) { _auto.value = v; put("auto", v) }
     var keepScreenOn: Boolean get() = _keepOn.value; set(v) { _keepOn.value = v; put("keepOn", v) }
+
+    var onboarded: Boolean get() = _onboarded.value; set(v) { _onboarded.value = v; put("onboarded", v) }
 
     fun fpsValue() = if (fps == 1) 60 else 30
     fun segmentUs() = when (latency) { 0 -> 500_000L; 2 -> 2_000_000L; else -> 1_000_000L }
