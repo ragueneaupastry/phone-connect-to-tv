@@ -1,5 +1,6 @@
 package com.phoneconnect.tv
 
+import android.Manifest
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -7,13 +8,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -26,7 +26,7 @@ import android.view.Display
 import android.view.Surface
 import kotlin.concurrent.thread
 
-/** Captures the phone screen, encodes it in H.264 and feeds the live HLS stream. */
+/** Captures the phone screen (+ sound), composes a 16:9 TV picture and feeds the live stream. */
 class ScreenCastService : Service() {
 
     companion object {
@@ -41,8 +41,13 @@ class ScreenCastService : Service() {
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var codec: MediaCodec? = null
-    private var inputSurface: Surface? = null
+    private var encoderSurface: Surface? = null
+    private var renderer: GlRenderer? = null
+    private var audio: Any? = null
     private var drainThread: Thread? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var dpi = 320
+    private var curSrc = 0 to 0
     @Volatile private var running = false
     private val main = Handler(Looper.getMainLooper())
 
@@ -64,6 +69,7 @@ class ScreenCastService : Service() {
             stopSelf(); return START_NOT_STICKY
         }
         try {
+            Prefs.load(this)
             StreamServer.start(this)
             val mpm = getSystemService(MediaProjectionManager::class.java)
             val mp = mpm.getMediaProjection(code, data) ?: throw IllegalStateException("projection null")
@@ -83,20 +89,18 @@ class ScreenCastService : Service() {
     private fun startInForeground() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Diffusion vers la TV", NotificationManager.IMPORTANCE_LOW))
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
-        )
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(
-            this, 1, Intent(this, ScreenCastService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE
+            this, 1, Intent(this, ScreenCastService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE
         )
         val n = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_menu_slideshow)
-            .setContentTitle("Écran diffusé sur la TV")
-            .setContentText("Touchez « Arrêter » pour couper la diffusion")
+            .setSmallIcon(R.drawable.ic_tile)
+            .setContentTitle("En direct sur la TV")
+            .setContentText("Votre écran est diffusé · touchez Arrêter pour couper")
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "Arrêter", stop).build())
+            .setColor(0xFF4F8BFF.toInt())
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_tile), "Arrêter", stop).build())
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(42, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
@@ -105,54 +109,83 @@ class ScreenCastService : Service() {
         }
     }
 
-    private fun createEncoder(w: Int, h: Int, withProfile: Boolean): MediaCodec {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 5_000_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, 30)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000L / 30)
-            if (withProfile) {
-                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-                setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel41)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+    /** Current phone screen size (follows rotation), capped for the GPU. */
+    private fun sourceSize(): Pair<Int, Int> {
+        val dm = getSystemService(DisplayManager::class.java)
+        val m = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        dm.getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(m)
+        dpi = m.densityDpi
+        var w = m.widthPixels
+        var h = m.heightPixels
+        val long = maxOf(w, h)
+        if (long > 2560) {
+            val s = 2560.0 / long
+            w = (w * s).toInt(); h = (h * s).toInt()
         }
-        val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        try {
-            c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        } catch (e: Exception) {
-            c.release(); throw e
-        }
-        return c
+        return (w / 2 * 2) to (h / 2 * 2)
     }
 
     private fun startCapture(mp: MediaProjection) {
-        val dm = getSystemService(DisplayManager::class.java)
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        dm.getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(metrics)
-        val sw = metrics.widthPixels
-        val sh = metrics.heightPixels
-        val scale = minOf(1.0, 1280.0 / maxOf(sw, sh))
-        val w = ((sw * scale).toInt() / 16) * 16
-        val h = ((sh * scale).toInt() / 16) * 16
+        val segUs = Prefs.segmentUs()
+        val enc = EncoderFactory.create(Prefs.resolution, Prefs.fpsValue(), Prefs.fixedBitrate(), segUs / 1_000_000f)
+        codec = enc.codec
+        val surface = enc.codec.createInputSurface()
+        encoderSurface = surface
+        enc.codec.start()
 
-        val c = try { createEncoder(w, h, true) } catch (e: Exception) { createEncoder(w, h, false) }
-        codec = c
-        val surface = c.createInputSurface()
-        inputSurface = surface
-        c.start()
+        val src = sourceSize()
+        curSrc = src
+        val r = GlRenderer(surface, enc.width, enc.height, enc.fps, Prefs.portrait)
+        r.start(src.first, src.second)
+        renderer = r
         virtualDisplay = mp.createVirtualDisplay(
-            "PhoneConnectToTV", w, h, metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null
+            "PhoneConnectToTV", src.first, src.second, dpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.inputSurface, null, null
         )
+
+        // Sound on the TV (Android 10+)
+        var ac: Any? = null
+        if (Prefs.audio && Build.VERSION.SDK_INT >= 29 &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            ac = AudioCapture.create(mp)
+        }
+        val segmenter = HlsSegmenter(segUs, ac != null)
+        HlsStore.configure(Prefs.targetDuration(), Prefs.holdBackSec())
+        if (ac != null && Build.VERSION.SDK_INT >= 29) (ac as AudioCapture).start(segmenter)
+        audio = ac
+
+        LiveStats.width = enc.width
+        LiveStats.height = enc.height
+        LiveStats.fps = enc.fps
+        LiveStats.audio = ac != null
+        LiveStats.profile = enc.profile
+        LiveStats.kbps = enc.bitrate / 1000
+
         running = true
-        drainThread = thread(name = "pctv-encoder") { drain(c) }
+        drainThread = thread(name = "pctv-encoder") { drain(enc.codec, segmenter) }
+
+        // Follow phone rotation: landscape fills the TV, portrait gets the blurred background.
+        val dm = getSystemService(DisplayManager::class.java)
+        val l = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {}
+            override fun onDisplayRemoved(displayId: Int) {}
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId != Display.DEFAULT_DISPLAY || !running) return
+                val s = sourceSize()
+                if (s != curSrc) {
+                    curSrc = s
+                    renderer?.setSourceSize(s.first, s.second)
+                    try { virtualDisplay?.resize(s.first, s.second, dpi) } catch (_: Exception) { }
+                }
+            }
+        }
+        dm.registerDisplayListener(l, main)
+        displayListener = l
     }
 
-    private fun drain(c: MediaCodec) {
-        val segmenter = HlsSegmenter()
+    private fun drain(c: MediaCodec, segmenter: HlsSegmenter) {
         val info = MediaCodec.BufferInfo()
         var lastSyncRequest = 0L
         while (running) {
@@ -169,9 +202,9 @@ class ScreenCastService : Service() {
                             segmenter.setConfig(bytes)
                         } else {
                             val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-                            val wantKey = segmenter.addFrame(bytes, info.presentationTimeUs, key)
+                            val wantKey = segmenter.addVideo(bytes, info.presentationTimeUs, key)
                             val now = System.currentTimeMillis()
-                            if (wantKey && now - lastSyncRequest > 500) {
+                            if (wantKey && now - lastSyncRequest > 250) {
                                 lastSyncRequest = now
                                 c.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
                             }
@@ -198,13 +231,16 @@ class ScreenCastService : Service() {
     }
 
     override fun onDestroy() {
-        running = false
         isRunning = false
-        try { drainThread?.join(600) } catch (_: Exception) { }
+        displayListener?.let { getSystemService(DisplayManager::class.java).unregisterDisplayListener(it) }
+        if (Build.VERSION.SDK_INT >= 29) (audio as? AudioCapture)?.stop()
         try { virtualDisplay?.release() } catch (_: Exception) { }
+        renderer?.stop()
+        running = false
+        try { drainThread?.join(600) } catch (_: Exception) { }
         try { codec?.stop() } catch (_: Exception) { }
         try { codec?.release() } catch (_: Exception) { }
-        try { inputSurface?.release() } catch (_: Exception) { }
+        try { encoderSurface?.release() } catch (_: Exception) { }
         try { projection?.stop() } catch (_: Exception) { }
         HlsStore.reset()
         CastManager.onScreenCaptureStopped()

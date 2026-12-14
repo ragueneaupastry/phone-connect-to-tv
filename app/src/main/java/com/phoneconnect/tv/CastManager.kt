@@ -33,6 +33,7 @@ object CastManager {
     var castAvailable by mutableStateOf(true)
     var lastDeviceId by mutableStateOf<String?>(null)
     var screenMode by mutableStateOf(false)
+    var castStartMs by mutableStateOf(0L)
 
     private data class Pending(val url: String, val mime: String, val title: String, val live: Boolean)
 
@@ -165,12 +166,14 @@ object CastManager {
             p.mime.startsWith("audio") -> MediaMetadata.MEDIA_TYPE_MUSIC_TRACK
             else -> MediaMetadata.MEDIA_TYPE_MOVIE
         }
-        val md = MediaMetadata(type).apply { putString(MediaMetadata.KEY_TITLE, p.title) }
-        val info = MediaInfo.Builder(p.url)
+        val builder = MediaInfo.Builder(p.url)
             .setContentType(p.mime)
             .setStreamType(if (p.live) MediaInfo.STREAM_TYPE_LIVE else MediaInfo.STREAM_TYPE_BUFFERED)
-            .setMetadata(md)
-            .build()
+        // "Cinema" mode: no title / metadata so the TV shows only the picture.
+        if (!(p.live && Prefs.cinema)) {
+            builder.setMetadata(MediaMetadata(type).apply { putString(MediaMetadata.KEY_TITLE, p.title) })
+        }
+        val info = builder.build()
         val req = MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true).build()
         val client = session.remoteMediaClient ?: return reportError("Session Cast invalide, réessayez.")
         message = "Lancement sur la TV…"
@@ -178,6 +181,7 @@ object CastManager {
             main.removeCallbacks(timeout)
             if (result.status.isSuccess) {
                 state = CastState.CASTING
+                castStartMs = System.currentTimeMillis()
                 message = if (p.live) "Votre écran est affiché sur la TV" else "Lecture sur la TV : ${p.title}"
             } else {
                 state = CastState.ERROR
@@ -215,7 +219,10 @@ object CastManager {
         override fun onSessionResuming(session: CastSession, sessionId: String) {}
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
             connectedName = session.castDevice?.friendlyName
-            if (pending != null) loadPending(session) else state = CastState.CASTING
+            if (pending != null) loadPending(session) else {
+                state = CastState.CASTING
+                if (castStartMs == 0L) castStartMs = System.currentTimeMillis()
+            }
         }
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
             state = CastState.IDLE
