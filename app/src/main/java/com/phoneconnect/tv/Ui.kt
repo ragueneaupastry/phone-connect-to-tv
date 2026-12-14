@@ -158,7 +158,7 @@ private fun ConnectScreen(a: UiActions, settings: () -> Unit, install: () -> Uni
                 Divider()
                 InfoRow("Son", if (Prefs.audio && Build.VERSION.SDK_INT >= 29) "Sur la TV" else "Sur le téléphone")
                 Divider()
-                InfoRow("Téléphone vertical", if (Prefs.portrait == 0) "Fond flouté" else "Bandes noires")
+                InfoRow("Paysage", if (Prefs.landscape == 0) "Plein écran TV" else "Image entière")
             }
         }
 
@@ -249,7 +249,7 @@ private fun StreamScreen(a: UiActions, settings: () -> Unit) {
                 Row(Modifier.height(IntrinsicSize.Min)) {
                     Stat("Débit", if (!connecting && LiveStats.kbps > 0) String.format("%.1f Mb/s", LiveStats.kbps / 1000f) else "—", Modifier.weight(1f))
                     VLine()
-                    Stat("Délai", if (direct) "≈ 0,1 s" else "≈ 3 s", Modifier.weight(1f))
+                    Stat("Réseau", if (connecting) "—" else if (direct) (if (LiveStats.delayMs < 25) "Excellent" else if (LiveStats.delayMs < 60) "Bon" else "Chargé") else "Cast", Modifier.weight(1f))
                 }
             }
 
@@ -257,11 +257,17 @@ private fun StreamScreen(a: UiActions, settings: () -> Unit) {
             Group {
                 InfoRow("Son", if (LiveStats.audio) "Sur la TV" else "Sur le téléphone")
                 Divider()
-                InfoRow("Format", if (Prefs.portrait == 0) "16:9 · fond flouté" else "16:9 · bandes noires")
+                InfoRow("Paysage", if (Prefs.landscape == 0) "Plein écran TV" else "Image entière")
+                Divider()
+                InfoRow("Vertical", if (Prefs.portrait == 0) "Fond flouté" else "Bandes noires")
+            }
+            if (direct && !connecting && LiveStats.rxVersion == 1) {
+                Spacer(Modifier.height(14.dp))
+                Notice("Facultatif : mettez à jour l'app de la TV (Réglages › Installer sur la TV) pour une image encore plus régulière. Ce sera la dernière fois : ensuite la TV se met à jour toute seule.", Brand.Ok)
             }
             Spacer(Modifier.height(18.dp))
             Text(
-                "Vous pouvez quitter l'application, la diffusion continue. Tournez le téléphone à l'horizontale pour remplir l'écran de la TV.",
+                "Tournez le téléphone à l'horizontale : l'image passe automatiquement en plein écran sur la TV. Vous pouvez quitter l'application, la diffusion continue.",
                 style = Type.Meta
             )
         }
@@ -300,8 +306,15 @@ private fun SettingsScreen(a: UiActions, back: () -> Unit, install: () -> Unit) 
             }
             Divider()
             Column(Modifier.padding(16.dp)) {
+                Text("Téléphone à l'horizontale", style = Type.Row)
+                Text("Plein écran : l'image remplit toute la TV, sans bandes (bords légèrement recadrés).", style = Type.Meta)
+                Spacer(Modifier.height(12.dp))
+                Segmented(listOf("Plein écran TV", "Image entière"), Prefs.landscape) { Prefs.landscape = it }
+            }
+            Divider()
+            Column(Modifier.padding(16.dp)) {
                 Text("Téléphone à la verticale", style = Type.Row)
-                Text("À l'horizontale, l'image remplit toujours la TV.", style = Type.Meta)
+                Text("Comment remplir les côtés de la TV.", style = Type.Meta)
                 Spacer(Modifier.height(12.dp))
                 Segmented(listOf("Fond flouté", "Bandes noires"), Prefs.portrait) { Prefs.portrait = it }
             }

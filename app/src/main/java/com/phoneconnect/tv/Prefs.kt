@@ -11,6 +11,7 @@ object Prefs {
 
     private val _quality = mutableIntStateOf(1)   // 0 = Fluide, 1 = Auto, 2 = Max
     private val _portrait = mutableIntStateOf(0)  // 0 = fond flouté, 1 = bandes noires
+    private val _landscape = mutableIntStateOf(0) // 0 = plein écran (recadré), 1 = image entière
     private val _audio = mutableStateOf(true)
     private val _auto = mutableStateOf(false)
     private val _keepOn = mutableStateOf(true)
@@ -21,6 +22,7 @@ object Prefs {
         sp = p
         _quality.intValue = p.getInt("quality", 1)
         _portrait.intValue = p.getInt("portrait", 0)
+        _landscape.intValue = p.getInt("landscape", 0)
         _audio.value = p.getBoolean("audio", true)
         _auto.value = p.getBoolean("auto", false)
         _keepOn.value = p.getBoolean("keepOn", true)
@@ -31,6 +33,7 @@ object Prefs {
 
     var quality: Int get() = _quality.intValue; set(v) { _quality.intValue = v; put("quality", v) }
     var portrait: Int get() = _portrait.intValue; set(v) { _portrait.intValue = v; put("portrait", v) }
+    var landscape: Int get() = _landscape.intValue; set(v) { _landscape.intValue = v; put("landscape", v) }
     var audio: Boolean get() = _audio.value; set(v) { _audio.value = v; put("audio", v) }
     var autoConnect: Boolean get() = _auto.value; set(v) { _auto.value = v; put("auto", v) }
     var keepScreenOn: Boolean get() = _keepOn.value; set(v) { _keepOn.value = v; put("keepOn", v) }
@@ -39,9 +42,9 @@ object Prefs {
 
     /** Direct link (TV app) can go much higher than Cast, which has to stay conservative to never stall. */
     fun preset(direct: Boolean): Preset = if (direct) when (quality) {
-        0 -> Preset(0, 60, 5_000_000)
-        2 -> Preset(2, 60, 18_000_000)
-        else -> Preset(1, 60, 10_000_000)
+        0 -> Preset(0, 60, 6_000_000)
+        2 -> Preset(2, 60, 20_000_000)
+        else -> Preset(1, 60, 12_000_000)
     } else when (quality) {
         0 -> Preset(0, 30, 3_500_000)
         2 -> Preset(1, 60, 10_000_000)
@@ -63,4 +66,6 @@ object LiveStats {
     @Volatile var audio = false
     @Volatile var kbps = 0
     @Volatile var direct = false
+    @Volatile var delayMs = 0
+    @Volatile var rxVersion = 0
 }

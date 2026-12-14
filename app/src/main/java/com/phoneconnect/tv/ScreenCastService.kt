@@ -171,17 +171,19 @@ class ScreenCastService : Service() {
     private fun startCapture(mp: MediaProjection, direct: Boolean, deviceName: String) {
         val preset = Prefs.preset(direct)
         val iFrame = if (direct) 2f else 1f
-        val enc = EncoderFactory.create(preset.resIndex, preset.fps, preset.bitrate, iFrame, lowLatency = direct)
+        // Direct: start at 70 % of the target and let the adaptive bitrate climb when the Wi‑Fi allows it.
+        val startBitrate = if (direct) (preset.bitrate * 0.7).toInt() else preset.bitrate
+        val enc = EncoderFactory.create(preset.resIndex, preset.fps, startBitrate, iFrame, lowLatency = direct)
         codec = enc.codec
         val surface = enc.codec.createInputSurface()
         encoderSurface = surface
         enc.codec.start()
-        targetBitrate = enc.bitrate
+        targetBitrate = maxOf(enc.bitrate, preset.bitrate)
         currentBitrate = enc.bitrate
 
         val src = sourceSize()
         curSrc = src
-        val r = GlRenderer(surface, enc.width, enc.height, enc.fps, Prefs.portrait)
+        val r = GlRenderer(surface, enc.width, enc.height, enc.fps, Prefs.portrait, Prefs.landscape == 0)
         r.start(src.first, src.second)
         renderer = r
         virtualDisplay = mp.createVirtualDisplay(
@@ -198,10 +200,16 @@ class ScreenCastService : Service() {
 
         val sink: MediaSink = if (direct) {
             val s = sender!!
-            s.maxVideoQueue = maxOf(4, enc.fps / 10)
+            s.maxVideoQueue = maxOf(6, enc.fps / 6)
+            val vc = try {
+                @Suppress("DEPRECATION") packageManager.getPackageInfo(packageName, 0).versionCode.toLong()
+            } catch (_: Exception) { 0L }
+            val ip = NetUtils.localIp()
+            try { StreamServer.start(this) } catch (_: Exception) { }
             val header = JSONObject()
-                .put("v", 1).put("w", enc.width).put("h", enc.height).put("fps", enc.fps)
+                .put("v", 2).put("w", enc.width).put("h", enc.height).put("fps", enc.fps)
                 .put("audio", ac != null).put("name", Build.MODEL ?: "Téléphone")
+                .put("vc", vc).put("apk", if (ip != null) "http://$ip:${StreamServer.PORT}/tv.apk" else "")
                 .toString()
             s.start(header)
             s
@@ -221,7 +229,7 @@ class ScreenCastService : Service() {
 
         running = true
         drainThread = thread(name = "pctv-encoder") { drain(enc.codec, sink) }
-        if (direct) main.postDelayed(abrTick, 1000)
+        if (direct) main.postDelayed(abrTick, 500)
 
         val dm = getSystemService(DisplayManager::class.java)
         val l = object : DisplayManager.DisplayListener {
@@ -241,7 +249,11 @@ class ScreenCastService : Service() {
         displayListener = l
     }
 
-    /** Lowers the bitrate fast when the Wi‑Fi struggles, raises it back slowly. */
+    /**
+     * Delay-based adaptive bitrate, every 500 ms: as soon as frames wait too long before leaving
+     * the phone, the bitrate drops; it climbs back gently once the network is clear again.
+     */
+    private var lastSent = 0L
     private val abrTick = object : Runnable {
         override fun run() {
             val s = sender ?: return
@@ -251,16 +263,24 @@ class ScreenCastService : Service() {
             s.congestion = 0
             var nb = currentBitrate
             if (congested) {
-                nb = maxOf(2_500_000, (currentBitrate * 0.7).toInt()); quietSeconds = 0
-            } else if (++quietSeconds >= 4 && currentBitrate < targetBitrate) {
-                nb = minOf(targetBitrate, (currentBitrate * 1.15).toInt()); quietSeconds = 2
+                nb = maxOf(2_500_000, (currentBitrate * 0.8).toInt()); quietSeconds = 0
+            } else if (s.delayMs < 20) {
+                quietSeconds++
+                if (quietSeconds >= 6 && currentBitrate < targetBitrate) {
+                    nb = minOf(targetBitrate, (currentBitrate * 1.08).toInt()); quietSeconds = 4
+                }
             }
             if (nb != currentBitrate) {
                 currentBitrate = nb
                 try { c.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, nb) }) } catch (_: Exception) { }
             }
-            LiveStats.kbps = currentBitrate / 1000
-            main.postDelayed(this, 1000)
+            val sent = s.sentBytes
+            LiveStats.kbps = ((sent - lastSent) * 8 * 2 / 1000).toInt()
+            lastSent = sent
+            LiveStats.delayMs = s.delayMs
+            LiveStats.rxVersion = s.rxVersion
+            renderer?.let { if (it.renderedFps > 0) LiveStats.fps = it.renderedFps }
+            main.postDelayed(this, 500)
         }
     }
 

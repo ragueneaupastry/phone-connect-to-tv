@@ -100,6 +100,8 @@ class MainActivity : ComponentActivity() {
         if (isFinishing) return
         CastManager.startDiscovery()
         TvAppDiscovery.start(this)
+        // Lets the TV app download its updates from this phone.
+        try { StreamServer.start(this) } catch (_: Exception) { }
     }
 
     override fun onStop() {

@@ -33,6 +33,7 @@ class GlRenderer(
     private val outH: Int,
     private val fps: Int,
     private val portraitMode: Int, // 0 blur, 1 bars, 2 zoom
+    private val landscapeFill: Boolean = true,
 ) {
     lateinit var inputSurface: Surface
         private set
@@ -117,7 +118,8 @@ class GlRenderer(
             }
             if (hasFrame) {
                 draw()
-                EGLExt.eglPresentationTimeANDROID(display, eglSurface, System.nanoTime())
+                // Evenly spaced timestamps (exactly 1/fps apart) so the TV can pace frames perfectly.
+                EGLExt.eglPresentationTimeANDROID(display, eglSurface, next)
                 EGL14.eglSwapBuffers(display, eglSurface)
                 count++
             }
@@ -144,7 +146,7 @@ class GlRenderer(
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
         val needsFill = abs(srcAspect - outAspect) > 0.03f
-        if (needsFill && portraitMode == 0) {
+        if (needsFill && portraitMode == 0 && !(srcW >= srcH && landscapeFill)) {
             // Blurred background: render "cover" into a tiny FBO, then upscale with a soft filter.
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
             val c = cover(srcAspect, fboW, fboH)
@@ -154,7 +156,13 @@ class GlRenderer(
             GLES20.glViewport(0, 0, outW, outH)
             drawBlur()
         }
-        val r = if (needsFill && portraitMode == 2) cover(srcAspect, outW, outH) else fit(srcAspect, outW, outH)
+        val landscape = srcW >= srcH
+        val r = when {
+            !needsFill -> fit(srcAspect, outW, outH)
+            landscape && landscapeFill -> cover(srcAspect, outW, outH) // phone sideways: fill the whole TV
+            !landscape && portraitMode == 2 -> cover(srcAspect, outW, outH)
+            else -> fit(srcAspect, outW, outH)
+        }
         GLES20.glViewport(r[0], r[1], r[2], r[3])
         drawOes()
     }

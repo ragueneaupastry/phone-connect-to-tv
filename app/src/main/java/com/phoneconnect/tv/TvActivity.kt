@@ -27,7 +27,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -37,6 +41,8 @@ class TvActivity : ComponentActivity() {
 
     private var phase by mutableIntStateOf(0) // 0 waiting, 1 connecting, 2 streaming
     private var phone by mutableStateOf("")
+    private var updateUrl by mutableStateOf<String?>(null)
+    private var updateState by mutableStateOf("")
     @Volatile private var surface: Surface? = null
     private var receiver: Receiver? = null
 
@@ -64,7 +70,11 @@ class TvActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize()
                     )
                     AnimatedVisibility(phase != 2, enter = fadeIn(tween(250)), exit = fadeOut(tween(250))) {
-                        TvIdle(tvName, NetUtils.localIp(), phase, phone)
+                        TvIdle(tvName, NetUtils.localIp(), phase, phone, updateUrl, updateState) {
+                            val u = updateUrl ?: return@TvIdle
+                            updateState = "Téléchargement…"
+                            SelfUpdate.install(this@TvActivity, u) { msg -> runOnUiThread { updateState = msg } }
+                        }
                     }
                 }
             }
@@ -77,6 +87,7 @@ class TvActivity : ComponentActivity() {
             override fun onConnecting(phone: String, w: Int, h: Int) = runOnUiThread { this@TvActivity.phone = phone; phase = 1 }
             override fun onFirstFrame() = runOnUiThread { phase = 2 }
             override fun onEnded() = runOnUiThread { phase = 0 }
+            override fun onUpdateAvailable(url: String) = runOnUiThread { updateUrl = url; updateState = "" }
         })
         r.start()
         receiver = r
@@ -91,7 +102,7 @@ class TvActivity : ComponentActivity() {
 }
 
 @Composable
-private fun TvIdle(name: String, ip: String?, phase: Int, phone: String) {
+private fun TvIdle(name: String, ip: String?, phase: Int, phone: String, updateUrl: String?, updateState: String, onUpdate: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Brand.Bg).padding(horizontal = 64.dp, vertical = 48.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.align(Alignment.TopStart)) {
             AppBadge(36.dp)
@@ -124,6 +135,28 @@ private fun TvIdle(name: String, ip: String?, phase: Int, phone: String) {
             TvStep(2, "Choisissez « $name »")
             Spacer(Modifier.height(12.dp))
             TvStep(3, "Touchez Connecter")
+        }
+        if (updateUrl != null && phase == 0) {
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(updateUrl) { try { focus.requestFocus() } catch (_: Exception) { } }
+            var focused by remember { mutableStateOf(false) }
+            Row(
+                Modifier.align(Alignment.BottomEnd).clip(RoundedCornerShape(12.dp))
+                    .background(if (focused) Brand.Ink else Brand.Surface)
+                    .border(1.dp, Brand.Line, RoundedCornerShape(12.dp))
+                    .focusRequester(focus)
+                    .onFocusChanged { focused = it.isFocused }
+                    .clickable { onUpdate() }
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(Brand.Signal))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    updateState.ifEmpty { "Nouvelle version disponible · OK pour mettre à jour" },
+                    style = Type.Meta.copy(fontSize = 14.sp, color = if (focused) Brand.Bg else Brand.Ink)
+                )
+            }
         }
         Text(
             "Liaison directe" + (if (ip != null) "  ·  $ip" else "") + "  ·  Laissez cette application ouverte",

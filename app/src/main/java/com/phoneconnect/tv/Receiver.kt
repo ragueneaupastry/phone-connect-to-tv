@@ -3,7 +3,6 @@ package com.phoneconnect.tv
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -19,11 +18,17 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * TV side of the direct link: advertises itself on the network, accepts the phone's stream
- * and decodes it with the TV's hardware decoder, rendering each frame as soon as it arrives.
+ * TV side of the direct link (receiver v2).
+ *
+ * Every frame carries the phone's capture time. Frames are shown on a steady clock
+ * (capture time + a small, self-adjusting buffer of ~50–200 ms) instead of "as soon as they
+ * arrive", which absorbs Wi‑Fi irregularities: no more stutter, no fast-forward to catch up.
+ * Compressed frames are never dropped (no frozen picture); sound is scheduled on the same clock.
  */
 class Receiver(
     private val ctx: Context,
@@ -35,15 +40,25 @@ class Receiver(
         fun onConnecting(phone: String, w: Int, h: Int)
         fun onFirstFrame()
         fun onEnded()
+        fun onUpdateAvailable(url: String)
     }
 
-    companion object { const val PORT = 8770 }
+    companion object {
+        const val PORT = 8770
+        const val RX_VERSION = 2
+    }
 
     @Volatile private var running = false
     private var server: ServerSocket? = null
-    private var current: Session? = null
+    @Volatile private var current: Session? = null
     private var nsd: NsdManager? = null
     private var reg: NsdManager.RegistrationListener? = null
+
+    private val myVersion: Long by lazy {
+        try {
+            @Suppress("DEPRECATION") ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionCode.toLong()
+        } catch (_: Exception) { 0L }
+    }
 
     fun start() {
         running = true
@@ -97,7 +112,13 @@ class Receiver(
         private var video: MediaCodec? = null
         private var audioDec: MediaCodec? = null
         private var track: AudioTrack? = null
-        private var written = 0L
+        private val audioIn = LinkedBlockingQueue<Pair<Long, ByteArray>>(600)
+
+        // Presentation clock: showAt(ns) = capturePts(ns) + offset. Shared by picture and sound.
+        @Volatile private var offset = Long.MIN_VALUE
+        @Volatile private var target = 70_000_000L
+        private var lastLate = 0L
+        private var lastShrink = 0L
         private var firstFrame = false
 
         fun close() {
@@ -108,11 +129,19 @@ class Receiver(
         fun run() {
             try {
                 sock.tcpNoDelay = true
-                sock.receiveBufferSize = 512 * 1024
+                sock.receiveBufferSize = 1024 * 1024
                 val input = DataInputStream(BufferedInputStream(sock.getInputStream(), 256 * 1024))
                 val header = JSONObject(readLine(input))
+                // Tell the phone this TV has the smooth receiver.
+                try {
+                    sock.getOutputStream().write("{\"rx\":$RX_VERSION}\n".toByteArray())
+                    sock.getOutputStream().flush()
+                } catch (_: Exception) { }
+
                 val w = header.optInt("w", 1920)
                 val h = header.optInt("h", 1080)
+                val apk = header.optString("apk", "")
+                if (apk.isNotEmpty() && header.optLong("vc", 0) > myVersion) events.onUpdateAvailable(apk)
                 events.onConnecting(header.optString("name", "Téléphone"), w, h)
 
                 var surface: Surface? = null
@@ -124,7 +153,7 @@ class Receiver(
                 if (surface == null) throw IllegalStateException("no surface")
                 val dec = createVideoDecoder(w, h, surface)
                 video = dec
-                thread(name = "pctv-rx-out") { renderLoop(dec) }
+                thread(name = "pctv-rx-video") { videoOut(dec) }
 
                 var waitKey = true
                 while (alive) {
@@ -135,21 +164,22 @@ class Receiver(
                     val data = ByteArray(len)
                     input.readFully(data)
                     when (type) {
-                        0 -> queue(dec, data, 0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG, 100_000)
+                        0 -> queueBlocking(dec, data, 0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
                         1, 4 -> {
                             val key = type == 4
                             if (waitKey && !key) continue
-                            val ok = queue(dec, data, pts, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0, if (key) 100_000 else 8_000)
-                            waitKey = !ok
+                            waitKey = false
+                            queueBlocking(dec, data, pts, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                         }
                         2 -> setupAudio(data)
-                        3 -> playAudio(data, pts)
+                        3 -> if (!audioIn.offer(pts to data)) { audioIn.poll(); audioIn.offer(pts to data) }
                     }
                 }
             } catch (_: Exception) {
             } finally {
                 alive = false
                 try { sock.close() } catch (_: Exception) { }
+                Thread.sleep(30)
                 try { video?.stop() } catch (_: Exception) { }
                 try { video?.release() } catch (_: Exception) { }
                 try { audioDec?.stop() } catch (_: Exception) { }
@@ -182,24 +212,54 @@ class Receiver(
             throw IllegalStateException("decoder")
         }
 
-        private fun queue(c: MediaCodec, data: ByteArray, pts: Long, flags: Int, timeoutUs: Long): Boolean {
-            val idx = try { c.dequeueInputBuffer(timeoutUs) } catch (e: Exception) { -1 }
-            if (idx < 0) return false
-            val b = c.getInputBuffer(idx) ?: return false
-            b.clear()
-            if (data.size > b.capacity()) { c.queueInputBuffer(idx, 0, 0, pts, 0); return false }
-            b.put(data)
-            c.queueInputBuffer(idx, 0, data.size, pts, flags)
-            return true
+        /** Never drops compressed data (dropping would freeze the picture until the next key frame). */
+        private fun queueBlocking(c: MediaCodec, data: ByteArray, pts: Long, flags: Int) {
+            while (alive) {
+                val idx = try { c.dequeueInputBuffer(20_000) } catch (e: Exception) { return }
+                if (idx < 0) continue
+                val b = c.getInputBuffer(idx) ?: return
+                b.clear()
+                if (data.size > b.capacity()) { c.queueInputBuffer(idx, 0, 0, pts, 0); return }
+                b.put(data)
+                c.queueInputBuffer(idx, 0, data.size, pts, flags)
+                return
+            }
         }
 
-        /** Render every decoded frame immediately: no buffering, lowest possible delay. */
-        private fun renderLoop(c: MediaCodec) {
+        /** Shows each decoded frame at its scheduled time, adapting the small safety buffer. */
+        private fun videoOut(c: MediaCodec) {
             val info = MediaCodec.BufferInfo()
+            val held = ArrayDeque<Pair<Int, Long>>()
             while (alive) {
-                val idx = try { c.dequeueOutputBuffer(info, 10_000) } catch (e: Exception) { break }
+                val idx = try { c.dequeueOutputBuffer(info, if (held.isEmpty()) 10_000 else 2_000) } catch (e: Exception) { break }
                 if (idx >= 0) {
-                    try { c.releaseOutputBuffer(idx, true) } catch (e: Exception) { break }
+                    val now = System.nanoTime()
+                    val ptsNs = info.presentationTimeUs * 1000
+                    if (offset == Long.MIN_VALUE) offset = now + target - ptsNs
+                    var at = ptsNs + offset
+                    val lag = now - at
+                    when {
+                        // Far off (long Wi‑Fi cut or clock jump): re-anchor once instead of fast-forwarding.
+                        lag > 250_000_000L || at - now > 1_000_000_000L -> {
+                            offset = now + target - ptsNs; at = ptsNs + offset
+                        }
+                        // Slightly late: give the buffer a bit more room.
+                        lag > 0 -> {
+                            if (target < 200_000_000L) { target += 6_000_000L; offset += 6_000_000L }
+                            lastLate = now
+                            at = now
+                        }
+                        // Long stable stretch: shrink the buffer gently to reduce delay.
+                        now - lastLate > 8_000_000_000L && now - lastShrink > 1_000_000_000L && target > 45_000_000L -> {
+                            target -= 2_000_000L; offset -= 2_000_000L; lastShrink = now
+                        }
+                    }
+                    held.addLast(idx to at)
+                }
+                val now = System.nanoTime()
+                while (held.isNotEmpty() && (held.first().second - now <= 25_000_000L || held.size > 5)) {
+                    val (i, at) = held.removeFirst()
+                    try { c.releaseOutputBuffer(i, at) } catch (e: Exception) { return }
                     if (!firstFrame) { firstFrame = true; events.onFirstFrame() }
                 }
             }
@@ -223,38 +283,65 @@ class Receiver(
                         AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                             .setSampleRate(48_000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
                     )
-                    .setBufferSizeInBytes(maxOf(min * 2, 48_000 * 4 / 8))
+                    .setBufferSizeInBytes(maxOf(min * 2, 48_000 * 4 / 4))
                     .setTransferMode(AudioTrack.MODE_STREAM)
-                    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                    .setSessionId(AudioManager.AUDIO_SESSION_ID_GENERATE)
                     .build()
                 t.play()
                 audioDec = d
                 track = t
+                thread(name = "pctv-rx-audio") { audioLoop(d, t) }
             } catch (_: Exception) { }
         }
 
-        private fun playAudio(data: ByteArray, pts: Long) {
-            val d = audioDec ?: return
-            val t = track ?: return
-            queue(d, data, pts, 0, 5_000)
+        /** Plays sound on the same clock as the picture, so lips and sound stay together. */
+        private fun audioLoop(d: MediaCodec, t: AudioTrack) {
             val info = MediaCodec.BufferInfo()
-            while (true) {
-                val o = try { d.dequeueOutputBuffer(info, 0) } catch (e: Exception) { -1 }
-                if (o < 0) break
-                val ob = d.getOutputBuffer(o)
-                if (ob != null && info.size > 0) {
-                    val pcm = ByteArray(info.size)
-                    ob.position(info.offset); ob.limit(info.offset + info.size); ob.get(pcm)
-                    val head = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                    val pending = written - head
-                    // Keep at most ~120 ms queued so the sound stays in sync with the picture.
-                    if (pending < 48_000 * 12 / 100) {
-                        val n = t.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
-                        if (n > 0) written += n / 4
+            val pcm = ArrayDeque<Pair<Long, ByteArray>>()
+            var written = 0L
+            val outputLatency = 40_000_000L
+            while (alive) {
+                val pkt = try { audioIn.poll(4, TimeUnit.MILLISECONDS) } catch (e: Exception) { null }
+                try {
+                    if (pkt != null) {
+                        val idx = d.dequeueInputBuffer(5_000)
+                        if (idx >= 0) {
+                            val b = d.getInputBuffer(idx)
+                            if (b != null && pkt.second.size <= b.capacity()) {
+                                b.clear(); b.put(pkt.second)
+                                d.queueInputBuffer(idx, 0, pkt.second.size, pkt.first, 0)
+                            } else d.queueInputBuffer(idx, 0, 0, pkt.first, 0)
+                        }
                     }
+                    while (true) {
+                        val o = d.dequeueOutputBuffer(info, 0)
+                        if (o < 0) break
+                        val ob = d.getOutputBuffer(o)
+                        if (ob != null && info.size > 0) {
+                            val a = ByteArray(info.size)
+                            ob.position(info.offset); ob.limit(info.offset + info.size); ob.get(a)
+                            pcm.addLast(info.presentationTimeUs * 1000 to a)
+                        }
+                        d.releaseOutputBuffer(o, false)
+                    }
+                } catch (e: Exception) { break }
+
+                val off = offset
+                if (off == Long.MIN_VALUE) {
+                    while (pcm.size > 30) pcm.removeFirst()
+                    continue
                 }
-                d.releaseOutputBuffer(o, false)
+                while (pcm.isNotEmpty()) {
+                    val (pts, a) = pcm.first()
+                    val head = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    val buffered = (written - head).coerceAtLeast(0) * 1_000_000_000L / 48_000
+                    val heardAt = System.nanoTime() + buffered + outputLatency
+                    val at = pts + off
+                    if (at < heardAt - 80_000_000L) { pcm.removeFirst(); continue } // too late: skip
+                    if (at > heardAt + 15_000_000L) break                          // early: wait
+                    val n = t.write(a, 0, a.size, AudioTrack.WRITE_NON_BLOCKING)
+                    if (n > 0) written += n / 4
+                    pcm.removeFirst()
+                }
             }
         }
 

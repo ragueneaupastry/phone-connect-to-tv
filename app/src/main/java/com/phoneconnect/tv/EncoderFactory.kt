@@ -84,6 +84,7 @@ object EncoderFactory {
                 setInteger(MediaFormat.KEY_LEVEL, level)
             }
             setInteger(MediaFormat.KEY_PRIORITY, 0)
+            setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
             if (Build.VERSION.SDK_INT >= 29) {
                 setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                 setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)

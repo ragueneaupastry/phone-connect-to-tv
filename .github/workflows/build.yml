@@ -40,15 +40,14 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.${{ github.run_number }}
-          name: Phone Connect 3.0 (build ${{ github.run_number }})
+          tag_name: v3.1.${{ github.run_number }}
+          name: Phone Connect 3.1 (build ${{ github.run_number }})
           body: |
-            **Phone Connect 3.0**
+            **Phone Connect 3.1**
 
-            Un seul APK, à installer sur le téléphone **et** sur la Google TV (la TV se l'installe depuis le téléphone : Réglages › Installer sur la TV).
-
-            - Liaison directe téléphone → TV : délai ≈ 0,1 s, 60 i/s, son sur la TV, débit adaptatif anti-coupure.
-            - Google Cast conservé en secours (sans installation sur la TV), plus stable.
-            - Interface simplifiée : Connecter, puis Stream.
+            - Fluidité : plus de retard qui s'accumule ni d'accélérations pour rattraper (contrôle du délai réseau, débit adaptatif).
+            - 60 i/s réguliers, horodatage exact de chaque image.
+            - Paysage : l'image remplit automatiquement toute la TV.
+            - App TV (facultatif) : tampon anti-saccades, son synchronisé, et mises à jour automatiques depuis le téléphone.
           files: PhoneConnectToTV.apk
           make_latest: true
