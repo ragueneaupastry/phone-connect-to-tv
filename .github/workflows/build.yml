@@ -40,13 +40,15 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.${{ github.run_number }}
-          name: Phone Connect to TV 2.0 (build ${{ github.run_number }})
+          tag_name: v3.0.${{ github.run_number }}
+          name: Phone Connect 3.0 (build ${{ github.run_number }})
           body: |
-            **Phone Connect to TV 2.0** — version finale.
+            **Phone Connect 3.0**
 
-            Téléchargez **PhoneConnectToTV.apk** ci-dessous, ouvrez-le sur votre téléphone Android et autorisez l'installation. S'installe par-dessus les versions précédentes.
+            Un seul APK, à installer sur le téléphone **et** sur la Google TV (la TV se l'installe depuis le téléphone : Réglages › Installer sur la TV).
 
-            Nouvelle identité visuelle complète (logo, icône, écran de lancement, typographies Sora & Inter), présentation au premier lancement, diffusion jusqu'à 1440p 60 ips avec le son sur la TV, réglages complets et tuile de réglages rapides.
+            - Liaison directe téléphone → TV : délai ≈ 0,1 s, 60 i/s, son sur la TV, débit adaptatif anti-coupure.
+            - Google Cast conservé en secours (sans installation sur la TV), plus stable.
+            - Interface simplifiée : Connecter, puis Stream.
           files: PhoneConnectToTV.apk
           make_latest: true

@@ -60,14 +60,14 @@ class AudioCapture private constructor(private val record: AudioRecord, private 
         }
     }
 
-    fun start(segmenter: HlsSegmenter) {
+    fun start(sink: MediaSink) {
         codec.start()
         record.startRecording()
         running = true
-        worker = thread(name = "pctv-audio") { loop(segmenter) }
+        worker = thread(name = "pctv-audio") { loop(sink) }
     }
 
-    private fun loop(segmenter: HlsSegmenter) {
+    private fun loop(sink: MediaSink) {
         val buf = ByteArray(4096)
         val info = MediaCodec.BufferInfo()
         var samples = 0L
@@ -99,28 +99,16 @@ class AudioCapture private constructor(private val record: AudioRecord, private 
                     val o = codec.dequeueOutputBuffer(info, 0)
                     if (o < 0) break
                     val ob = codec.getOutputBuffer(o)
-                    if (ob != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                    if (ob != null && info.size > 0) {
                         val aac = ByteArray(info.size)
                         ob.position(info.offset); ob.limit(info.offset + info.size); ob.get(aac)
-                        segmenter.addAudio(adts(aac), info.presentationTimeUs)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) sink.audioConfig(aac)
+                        else sink.audio(aac, info.presentationTimeUs)
                     }
                     codec.releaseOutputBuffer(o, false)
                 }
             } catch (e: Exception) { break }
         }
-    }
-
-    private fun adts(aac: ByteArray): ByteArray {
-        val len = aac.size + 7
-        val h = byteArrayOf(
-            0xFF.toByte(), 0xF1.toByte(),
-            0x4C.toByte(), // AAC-LC, 48 kHz
-            (0x80 or (len shr 11)).toByte(), // 2 channels
-            ((len shr 3) and 0xFF).toByte(),
-            (((len and 7) shl 5) or 0x1F).toByte(),
-            0xFC.toByte()
-        )
-        return h + aac
     }
 
     fun stop() {

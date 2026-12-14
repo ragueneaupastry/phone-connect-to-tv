@@ -33,7 +33,6 @@ object HlsStore {
         val sb = StringBuilder()
         sb.append("#EXTM3U\n#EXT-X-VERSION:3\n")
         sb.append("#EXT-X-TARGETDURATION:").append(targetDuration).append('\n')
-        sb.append(String.format(Locale.US, "#EXT-X-SERVER-CONTROL:HOLD-BACK=%.1f\n", holdBack))
         sb.append("#EXT-X-MEDIA-SEQUENCE:").append(win.firstOrNull()?.seq ?: 0).append('\n')
         for (s in win) {
             sb.append(String.format(Locale.US, "#EXTINF:%.3f,\n", s.dur))

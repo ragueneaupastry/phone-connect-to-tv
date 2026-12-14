@@ -1,0 +1,148 @@
+package com.phoneconnect.tv
+
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+
+/** TV side: waits for the phone and shows its screen full-screen with minimal delay. */
+class TvActivity : ComponentActivity() {
+
+    private var phase by mutableIntStateOf(0) // 0 waiting, 1 connecting, 2 streaming
+    private var phone by mutableStateOf("")
+    @Volatile private var surface: Surface? = null
+    private var receiver: Receiver? = null
+
+    private val tvName: String by lazy {
+        (try { Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) } catch (_: Exception) { null })
+            ?.takeIf { it.isNotBlank() } ?: Build.MODEL ?: "TV"
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        setContent {
+            BrandTheme {
+                Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(h: SurfaceHolder) { surface = h.surface }
+                                    override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) { surface = h.surface }
+                                    override fun surfaceDestroyed(h: SurfaceHolder) { surface = null }
+                                })
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    AnimatedVisibility(phase != 2, enter = fadeIn(tween(250)), exit = fadeOut(tween(250))) {
+                        TvIdle(tvName, NetUtils.localIp(), phase, phone)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val r = Receiver(this, tvName, { surface }, object : Receiver.Events {
+            override fun onConnecting(phone: String, w: Int, h: Int) = runOnUiThread { this@TvActivity.phone = phone; phase = 1 }
+            override fun onFirstFrame() = runOnUiThread { phase = 2 }
+            override fun onEnded() = runOnUiThread { phase = 0 }
+        })
+        r.start()
+        receiver = r
+    }
+
+    override fun onStop() {
+        receiver?.stop()
+        receiver = null
+        phase = 0
+        super.onStop()
+    }
+}
+
+@Composable
+private fun TvIdle(name: String, ip: String?, phase: Int, phone: String) {
+    Box(Modifier.fillMaxSize().background(Brand.Bg).padding(horizontal = 64.dp, vertical = 48.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.align(Alignment.TopStart)) {
+            AppBadge(36.dp)
+            Spacer(Modifier.width(12.dp))
+            Text("Phone Connect", style = Type.Title.copy(fontSize = 18.sp))
+        }
+        Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(0.62f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (phase == 1) {
+                    CircularProgressIndicator(Modifier.size(12.dp), color = Brand.Ink2, strokeWidth = 1.5.dp)
+                } else {
+                    val t = rememberInfiniteTransition(label = "wait")
+                    val a by t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "a")
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(Brand.Ok.copy(alpha = a)))
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(if (phase == 1) "CONNEXION" else "EN ATTENTE", style = Type.Overline.copy(fontSize = 12.sp))
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                if (phase == 1) "Connexion de $phone…" else "Prêt à recevoir",
+                style = Type.Display.copy(fontSize = 44.sp, lineHeight = 52.sp)
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(name, style = Type.Body.copy(fontSize = 20.sp, lineHeight = 28.sp))
+        }
+        Column(Modifier.align(Alignment.CenterEnd).width(300.dp)) {
+            TvStep(1, "Ouvrez Phone Connect sur votre téléphone")
+            Spacer(Modifier.height(12.dp))
+            TvStep(2, "Choisissez « $name »")
+            Spacer(Modifier.height(12.dp))
+            TvStep(3, "Touchez Connecter")
+        }
+        Text(
+            "Liaison directe" + (if (ip != null) "  ·  $ip" else "") + "  ·  Laissez cette application ouverte",
+            style = Type.Meta.copy(fontSize = 13.sp), modifier = Modifier.align(Alignment.BottomStart)
+        )
+    }
+}
+
+@Composable
+private fun TvStep(n: Int, text: String) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Brand.Surface)
+            .border(1.dp, Brand.Line, RoundedCornerShape(12.dp)).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(26.dp).clip(CircleShape).border(1.dp, Brand.Line, CircleShape), contentAlignment = Alignment.Center) {
+            Text("$n", style = Type.Meta.copy(color = Brand.Ink))
+        }
+        Spacer(Modifier.width(14.dp))
+        Text(text, style = Type.Body.copy(color = Brand.Ink, fontSize = 15.sp))
+    }
+}

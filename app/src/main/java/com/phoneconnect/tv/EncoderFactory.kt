@@ -15,7 +15,7 @@ object EncoderFactory {
 
     private val SIZES = listOf(1280 to 720, 1920 to 1080, 2560 to 1440)
 
-    fun create(resIndex: Int, fps: Int, fixedBitrate: Int?, iFrameSec: Float): Result {
+    fun create(resIndex: Int, fps: Int, fixedBitrate: Int?, iFrameSec: Float, lowLatency: Boolean = false): Result {
         val info = findEncoder()
         val caps = try { info?.getCapabilitiesForType(AVC) } catch (e: Exception) { null }
         val vcaps = caps?.videoCapabilities
@@ -36,7 +36,7 @@ object EncoderFactory {
                 var c: MediaCodec? = null
                 try {
                     c = if (info != null) MediaCodec.createByCodecName(info.name) else MediaCodec.createEncoderByType(AVC)
-                    c.configure(format(w, h, f, br, high, caps, iFrameSec), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    c.configure(format(w, h, f, br, high, caps, iFrameSec, lowLatency), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                     return Result(c, w, h, f, br, if (high) "H.264 High" else "H.264")
                 } catch (e: Exception) {
                     try { c?.release() } catch (_: Exception) { }
@@ -59,7 +59,7 @@ object EncoderFactory {
         (w.toLong() * h * fps * 0.11).toLong().coerceIn(6_000_000L, 28_000_000L).toInt()
 
     private fun format(w: Int, h: Int, fps: Int, br: Int, high: Boolean,
-                       caps: MediaCodecInfo.CodecCapabilities?, iFrameSec: Float): MediaFormat =
+                       caps: MediaCodecInfo.CodecCapabilities?, iFrameSec: Float, lowLatency: Boolean): MediaFormat =
         MediaFormat.createVideoFormat(AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, br)
@@ -67,9 +67,13 @@ object EncoderFactory {
             if (Build.VERSION.SDK_INT >= 25) setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameSec)
             else setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             val enc = caps?.encoderCapabilities
-            if (enc != null && enc.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)) {
+            // CBR keeps the network load even (no spikes = no stalls); VBR as fallback.
+            if (enc != null && enc.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)) {
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            } else if (enc != null && enc.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)) {
                 setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             }
+            if (lowLatency && Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LATENCY, 1)
             if (high) {
                 setInteger(MediaFormat.KEY_PROFILE, CodecProfileLevel.AVCProfileHigh)
                 val level = when {

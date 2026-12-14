@@ -75,8 +75,7 @@ object StreamServer {
                         else send(out, 200, "video/mp2t", data, head = head)
                     }
                     path == "/media" -> serveMedia(out, headers["range"], head)
-                    path == "/" || path == "/index.html" ->
-                        send(out, 200, "text/html; charset=utf-8", PLAYER_HTML.toByteArray(), head = head)
+                    path == "/" || path == "/tv" || path.endsWith(".apk") -> serveApk(out, head)
                     else -> send(out, 404, "text/plain", "not found".toByteArray())
                 }
                 out.flush()
@@ -120,6 +119,14 @@ object StreamServer {
     private fun send(out: OutputStream, code: Int, type: String, body: ByteArray, head: Boolean = false) {
         writeHeaders(out, code, type, body.size.toLong())
         if (!head) out.write(body)
+    }
+
+    /** Serves this very APK so the TV can install the app from the phone (Downloader / browser). */
+    private fun serveApk(out: OutputStream, head: Boolean) {
+        val f = java.io.File(appCtx.applicationInfo.sourceDir)
+        writeHeaders(out, 200, "application/vnd.android.package-archive", f.length(),
+            listOf("Content-Disposition: attachment; filename=\"PhoneConnectToTV.apk\""))
+        if (!head) FileInputStream(f).use { it.copyTo(out, 64 * 1024) }
     }
 
     private fun serveMedia(out: OutputStream, range: String?, head: Boolean) {
@@ -173,15 +180,5 @@ object StreamServer {
         }
     }
 
-    // Fallback page: any TV / device with a browser can open http://<phone-ip>:8765/
-    private const val PLAYER_HTML = """<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Phone Connect to TV</title>
-<style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%;object-fit:contain}</style>
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script></head><body>
-<video id="v" autoplay muted playsinline controls></video>
-<script>
-var v=document.getElementById('v'),src='/live.m3u8';
-if(window.Hls&&Hls.isSupported()){var h=new Hls({liveSyncDurationCount:2});h.loadSource(src);h.attachMedia(v);}
-else{v.src=src;}
-</script></body></html>"""
+
 }

@@ -109,6 +109,7 @@ object CastManager {
     }
 
     fun rememberDevice(id: String) {
+        if (!::appCtx.isInitialized) return
         lastDeviceId = id
         appCtx.getSharedPreferences("pctv", Context.MODE_PRIVATE).edit().putString("last", id).apply()
     }
@@ -170,7 +171,7 @@ object CastManager {
             .setContentType(p.mime)
             .setStreamType(if (p.live) MediaInfo.STREAM_TYPE_LIVE else MediaInfo.STREAM_TYPE_BUFFERED)
         // "Cinema" mode: no title / metadata so the TV shows only the picture.
-        if (!(p.live && Prefs.cinema)) {
+        if (!p.live) {
             builder.setMetadata(MediaMetadata(type).apply { putString(MediaMetadata.KEY_TITLE, p.title) })
         }
         val info = builder.build()
@@ -239,8 +240,32 @@ object CastManager {
     /** Called by the service when the screen capture ends (user stopped it from the notification / system). */
     fun onScreenCaptureStopped() {
         main.post {
-            if (screenMode && state != CastState.IDLE) stopCasting()
+            if (screenMode && (state == CastState.CASTING || state == CastState.CONNECTING)) stopCasting()
         }
+    }
+
+    /** Direct link to the TV app. */
+    fun directConnecting(id: String, name: String) {
+        rememberDevice(id)
+        screenMode = true
+        connectedName = name
+        state = CastState.CONNECTING
+        message = "Connexion à $name…"
+    }
+
+    fun directStarted(id: String, name: String) {
+        state = CastState.CASTING
+        connectedId = id
+        connectedName = name
+        castStartMs = System.currentTimeMillis()
+        message = ""
+    }
+
+    fun directEnded(err: String?) {
+        if (state == CastState.IDLE) return
+        state = if (err != null) CastState.ERROR else CastState.IDLE
+        message = err ?: ""
+        connectedId = null
     }
 
     fun stopCasting() {
