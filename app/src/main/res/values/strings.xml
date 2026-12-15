@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Phone Connect to TV</string>
-    <string name="remote_desc">Permet d'utiliser la télécommande de la TV pour piloter le téléphone pendant la diffusion : un pointeur se déplace avec les flèches, OK touche l'écran, Retour revient en arrière. Rien n'est lu ni enregistré.</string>
+    <string name="remote_desc">Permet d\'utiliser la télécommande de la TV pour piloter le téléphone pendant la diffusion : un pointeur se déplace avec les flèches, OK touche l\'écran, Retour revient en arrière. Rien n\'est lu ni enregistré.</string>
     <string name="remote_label">Phone Connect · Télécommande TV</string>
 </resources>
