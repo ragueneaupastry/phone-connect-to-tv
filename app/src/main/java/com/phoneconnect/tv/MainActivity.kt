@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
         }
         Prefs.load(this)
         CastManager.init(this)
+        if (!ScreenCastService.isRunning) PhoneMuter.restoreIfNeeded(this)
         autoRequested = intent?.getBooleanExtra(EXTRA_AUTO, false) == true
 
         val actions = UiActions(
@@ -64,6 +65,15 @@ class MainActivity : ComponentActivity() {
             },
             openUrl = { url -> try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) { } },
             version = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (_: Exception) { "" },
+            openAccessibility = {
+                try { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) { }
+            },
+            openAppInfo = {
+                try {
+                    startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                } catch (_: Exception) { }
+            },
+            remoteEnabled = { RemoteControlService.isEnabled(this) },
         )
         setContent {
             val live = CastManager.state == CastState.CASTING

@@ -48,6 +48,9 @@ class UiActions(
     val apkUrl: () -> String?,
     val openUrl: (String) -> Unit,
     val version: String,
+    val openAccessibility: () -> Unit = {},
+    val openAppInfo: () -> Unit = {},
+    val remoteEnabled: () -> Boolean = { false },
 )
 
 const val REPO_URL = "https://github.com/ragueneaupastry/phone-connect-to-tv"
@@ -257,16 +260,23 @@ private fun StreamScreen(a: UiActions, settings: () -> Unit) {
 
             Spacer(Modifier.height(20.dp))
             Group {
-                InfoRow("Son", if (LiveStats.audio) "Sur la TV" else "Sur le téléphone")
+                InfoRow("Son", if (LiveStats.audio) (if (Prefs.mutePhone) "Sur la TV uniquement" else "Sur la TV") else "Sur le téléphone")
+                Divider()
+                InfoRow("Télécommande", when {
+                    !direct -> "Liaison directe requise"
+                    LiveStats.rxVersion in 1..3 -> "Mettre à jour la TV"
+                    a.remoteEnabled() -> "Active"
+                    else -> "À activer (Réglages)"
+                })
                 Divider()
                 InfoRow("Paysage", if (Prefs.landscape == 0) "Plein écran TV" else "Image entière")
                 Divider()
                 InfoRow("Vertical", if (Prefs.portrait == 0) "Fond flouté" else "Bandes noires")
             }
-            if (direct && !connecting && LiveStats.rxVersion in 1..2) {
+            if (direct && !connecting && LiveStats.rxVersion in 1..3) {
                 Spacer(Modifier.height(14.dp))
                 Notice(
-                    if (LiveStats.rxVersion == 2) "Mise à jour TV disponible (4K, 120 i/s) : arrêtez la diffusion, puis appuyez sur OK sur la TV quand elle le propose."
+                    if (LiveStats.rxVersion >= 2) "Mise à jour TV disponible (télécommande, synchro du son) : arrêtez la diffusion, puis appuyez sur OK sur la TV quand elle le propose."
                     else "Facultatif : mettez à jour l'app de la TV (Réglages › Installer sur la TV) pour la 4K, les 120 i/s et une image plus régulière. Ensuite, la TV se mettra à jour toute seule.",
                     Brand.Ok
                 )
@@ -342,12 +352,39 @@ private fun SettingsScreen(a: UiActions, back: () -> Unit, install: () -> Unit) 
             }
         }
 
-        Section("Diffusion")
+        Section("Son")
         Group {
             Toggle("Son sur la TV",
-                if (Build.VERSION.SDK_INT >= 29) "Le son des vidéos et des jeux sort sur la TV." else "Nécessite Android 10 ou plus.",
+                if (Build.VERSION.SDK_INT >= 29) "Branché automatiquement à chaque connexion." else "Nécessite Android 10 ou plus.",
                 Prefs.audio && Build.VERSION.SDK_INT >= 29, Build.VERSION.SDK_INT >= 29) { Prefs.audio = it }
             Divider()
+            Toggle("Couper le son du téléphone",
+                "Le son sort uniquement sur la TV. Le volume du téléphone est rétabli à la fin. Vérifié automatiquement.",
+                Prefs.mutePhone, Prefs.audio && Build.VERSION.SDK_INT >= 29) { Prefs.mutePhone = it }
+            Divider()
+            Column(Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Synchro du son", style = Type.Row)
+                        Text("Calée automatiquement. À ajuster seulement avec une barre de son lente.", style = Type.Meta)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    StepButton("−") { Prefs.avOffset = Prefs.avOffset - 10 }
+                    Text(
+                        (if (Prefs.avOffset > 0) "+" else "") + "${Prefs.avOffset} ms",
+                        style = Type.Body.copy(color = Brand.Ink), modifier = Modifier.width(72.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                    StepButton("+") { Prefs.avOffset = Prefs.avOffset + 10 }
+                }
+            }
+        }
+
+        Section("Télécommande de la TV")
+        RemoteSetup(a)
+
+        Section("Diffusion")
+        Group {
             Toggle("Garder l'écran allumé", "Évite les coupures quand le téléphone se met en veille.", Prefs.keepScreenOn) { Prefs.keepScreenOn = it }
             Divider()
             Toggle("Connexion automatique", "Se connecte à la dernière TV à l'ouverture.", Prefs.autoConnect) { Prefs.autoConnect = it }
@@ -383,6 +420,74 @@ private fun SettingsScreen(a: UiActions, back: () -> Unit, install: () -> Unit) 
         Spacer(Modifier.height(16.dp))
         Text("Les applis protégées (Netflix, Disney+, banques) s'affichent en noir : c'est une protection d'Android.", style = Type.Meta)
     }
+}
+
+@Composable
+private fun StepButton(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(36.dp).clip(CircleShape).border(1.dp, Brand.Line, CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) { Text(label, style = Type.Title) }
+}
+
+/** Setup and status of "use the TV remote on the phone". */
+@Composable
+private fun RemoteSetup(a: UiActions) {
+    var enabled by remember { mutableStateOf(a.remoteEnabled()) }
+    // Refresh when coming back from Android settings.
+    LaunchedEffect(Unit) { while (true) { enabled = a.remoteEnabled(); delay(1500) } }
+    Group {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Piloter le téléphone avec la télécommande", style = Type.Row)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(if (enabled) Brand.Ok else Brand.Warn))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (enabled) "Activée" else "À activer une fois", style = Type.Meta)
+                }
+            }
+        }
+        Divider()
+        if (!enabled) {
+            Column(Modifier.padding(16.dp)) {
+                Text("1. Touchez « Activer », choisissez « Phone Connect · Télécommande TV » et activez-le.", style = Type.Meta.copy(color = Brand.Ink2))
+                Spacer(Modifier.height(4.dp))
+                Text("2. Si Android affiche « Paramètre restreint » : touchez « Infos de l'app », puis ⋮ en haut à droite › « Autoriser les paramètres restreints », et recommencez l'étape 1.", style = Type.Meta.copy(color = Brand.Ink2))
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SmallButton("Activer", primary = true, modifier = Modifier.weight(1f), onClick = a.openAccessibility)
+                    SmallButton("Infos de l'app", modifier = Modifier.weight(1f), onClick = a.openAppInfo)
+                }
+            }
+            Divider()
+        }
+        Column(Modifier.padding(16.dp)) {
+            Text("Pendant la diffusion, sur la télécommande :", style = Type.Meta.copy(color = Brand.Ink2))
+            Spacer(Modifier.height(8.dp))
+            listOf(
+                "Flèches" to "déplacer le pointeur",
+                "OK" to "toucher · maintenu : appui long",
+                "Retour" to "retour · maintenu 2 s : couper",
+                "CH+ / CH−" to "faire défiler",
+                "Lecture/Pause" to "contrôle la vidéo (sans activation)",
+            ).forEach { (k, v) ->
+                Row(Modifier.padding(vertical = 3.dp)) {
+                    Text(k, style = Type.Meta.copy(color = Brand.Ink), modifier = Modifier.width(110.dp))
+                    Text(v, style = Type.Meta)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallButton(text: String, primary: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.height(42.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (primary) Brand.Ink else Brand.Raised)
+            .border(1.dp, Brand.Line, RoundedCornerShape(10.dp)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) { Text(text, style = Type.Meta.copy(color = if (primary) Brand.Bg else Brand.Ink)) }
 }
 
 // ============================================================ Install on TV

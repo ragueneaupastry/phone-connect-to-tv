@@ -136,6 +136,49 @@ class TvActivity : ComponentActivity() {
         receiver = r
     }
 
+    private var backDownAt = 0L
+
+    /**
+     * While streaming, the TV remote drives the phone: arrows, OK, Back, Menu, CH+/CH−, media keys.
+     * Volume/Home/Power keep their normal TV behaviour. Hold Back 2 s to end the stream from the TV.
+     */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val r = receiver
+        if (phase == 2 && r != null && r.remoteActive) {
+            val code = event.keyCode
+            val forwarded = when (code) {
+                android.view.KeyEvent.KEYCODE_DPAD_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+                android.view.KeyEvent.KEYCODE_DPAD_CENTER, android.view.KeyEvent.KEYCODE_ENTER,
+                android.view.KeyEvent.KEYCODE_NUMPAD_ENTER, android.view.KeyEvent.KEYCODE_MENU,
+                android.view.KeyEvent.KEYCODE_CHANNEL_UP, android.view.KeyEvent.KEYCODE_CHANNEL_DOWN,
+                android.view.KeyEvent.KEYCODE_PAGE_UP, android.view.KeyEvent.KEYCODE_PAGE_DOWN,
+                android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, android.view.KeyEvent.KEYCODE_MEDIA_PLAY,
+                android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, android.view.KeyEvent.KEYCODE_MEDIA_NEXT,
+                android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS, android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                android.view.KeyEvent.KEYCODE_MEDIA_REWIND, android.view.KeyEvent.KEYCODE_MEDIA_STOP -> true
+                else -> false
+            }
+            if (forwarded) {
+                if (event.repeatCount == 0) r.sendKey(event.action == android.view.KeyEvent.ACTION_DOWN, code)
+                return true
+            }
+            if (code == android.view.KeyEvent.KEYCODE_BACK) {
+                if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                    if (event.repeatCount == 0) backDownAt = System.currentTimeMillis()
+                    else if (System.currentTimeMillis() - backDownAt > 2000 && backDownAt != 0L) {
+                        backDownAt = 0L; r.disconnect()
+                    }
+                } else if (event.action == android.view.KeyEvent.ACTION_UP && backDownAt != 0L) {
+                    backDownAt = 0L
+                    r.sendKey(true, code); r.sendKey(false, code)
+                }
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onStop() {
         restoreFrameRate()
         receiver?.stop()

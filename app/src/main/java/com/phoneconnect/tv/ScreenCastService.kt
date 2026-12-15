@@ -69,6 +69,7 @@ class ScreenCastService : Service() {
     private var currentBitrate = 0
     private var quietSeconds = 0
     private var tvRx = 0
+    private var muter: PhoneMuter? = null
     private var tvHevc = ""
     private var tvAvc = ""
     private var tvHz = 60
@@ -109,7 +110,9 @@ class ScreenCastService : Service() {
 
             if (host != null && port > 0) {
                 // Direct link: open the socket first (off the main thread), then start capturing.
-                val s = DirectSender(host, port) { msg -> main.post { CastManager.directEnded(msg); stopSelf() } }
+                val s = DirectSender(host, port,
+                    onClosed = { msg -> main.post { CastManager.directEnded(msg); stopSelf() } },
+                    onKey = { action, code -> RemoteInput.handle(this, action, code) })
                 sender = s
                 thread(name = "pctv-connect") {
                     try {
@@ -230,7 +233,7 @@ class ScreenCastService : Service() {
             val ip = NetUtils.localIp()
             try { StreamServer.start(this) } catch (_: Exception) { }
             val header = JSONObject()
-                .put("v", 3).put("w", enc.width).put("h", enc.height).put("fps", enc.fps)
+                .put("v", 4).put("remote", true).put("av", Prefs.avOffset).put("w", enc.width).put("h", enc.height).put("fps", enc.fps)
                 .put("codec", if (enc.mime == EncoderFactory.HEVC) "hevc" else "avc")
                 .put("audio", ac != null).put("name", Build.MODEL ?: "Téléphone")
                 .put("vc", vc).put("apk", if (ip != null) "http://$ip:${StreamServer.PORT}/tv.apk" else "")
@@ -243,6 +246,10 @@ class ScreenCastService : Service() {
         }
         if (ac != null && Build.VERSION.SDK_INT >= 29) (ac as AudioCapture).start(sink)
         audio = ac
+        // Sound only on the TV: mute the phone (self-checked, restored at the end).
+        if (ac != null && Prefs.mutePhone && Build.VERSION.SDK_INT >= 29) {
+            muter = PhoneMuter(this) { (audio as? AudioCapture)?.level ?: 0f }.also { it.start() }
+        }
 
         LiveStats.width = enc.width
         LiveStats.height = enc.height
@@ -393,6 +400,8 @@ class ScreenCastService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        muter?.stop()
+        RemoteControlService.instance?.hideCursor()
         main.removeCallbacks(abrTick)
         displayListener?.let { getSystemService(DisplayManager::class.java).unregisterDisplayListener(it) }
         if (Build.VERSION.SDK_INT >= 29) (audio as? AudioCapture)?.stop()

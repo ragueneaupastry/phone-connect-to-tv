@@ -18,7 +18,11 @@ import kotlin.concurrent.thread
  * when queued; its waiting time drives the adaptive bitrate, and if frames get too old they
  * are dropped up to the next key frame so the TV never falls behind and has to "catch up".
  */
-class DirectSender(private val host: String, private val port: Int, private val onClosed: (String?) -> Unit) : MediaSink {
+class DirectSender(
+    private val host: String, private val port: Int,
+    private val onClosed: (String?) -> Unit,
+    private val onKey: (String, Int) -> Unit = { _, _ -> },
+) : MediaSink {
 
     private class Pkt(val type: Int, val pts: Long, val data: ByteArray, val t: Long = System.nanoTime()) {
         val isVideo get() = type == 1 || type == 4
@@ -62,7 +66,8 @@ class DirectSender(private val host: String, private val port: Int, private val 
                     if (c < 0) break
                     if (c == '\n'.code) {
                         val j = JSONObject(String(buf.toByteArray(), Charsets.UTF_8))
-                        rxVersion = j.optInt("rx", 1)
+                        if (j.has("rx")) rxVersion = j.optInt("rx", 1)
+                        if (j.has("k")) onKey(j.optString("k"), j.optInt("c"))
                         buf.reset()
                     } else buf.write(c)
                 }

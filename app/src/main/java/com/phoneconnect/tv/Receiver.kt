@@ -47,7 +47,7 @@ class Receiver(
 
     companion object {
         const val PORT = 8770
-        const val RX_VERSION = 3
+        const val RX_VERSION = 4
     }
 
     @Volatile private var running = false
@@ -81,6 +81,15 @@ class Receiver(
         }
         register()
     }
+
+    /** True while a phone that accepts remote-control keys is streaming. */
+    val remoteActive: Boolean get() = current?.remote == true
+
+    /** Forwards a TV remote key to the phone (non-blocking). */
+    fun sendKey(down: Boolean, code: Int) { current?.sendKey(down, code) }
+
+    /** Ends the current stream from the TV (long press on Back). */
+    fun disconnect() { current?.close() }
 
     fun stop() {
         running = false
@@ -118,6 +127,20 @@ class Receiver(
 
     private inner class Session(private val sock: Socket) {
         @Volatile private var alive = true
+        @Volatile var remote = false
+        @Volatile private var avOffsetNs = 0L
+        private val keyOut = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+        fun sendKey(down: Boolean, code: Int) {
+            if (!remote || !alive) return
+            try { keyOut.execute {
+                try {
+                    val o = sock.getOutputStream()
+                    o.write("{\"k\":\"${if (down) "down" else "up"}\",\"c\":$code}\n".toByteArray())
+                    o.flush()
+                } catch (_: Exception) { }
+            } } catch (_: Exception) { }
+        }
         private var video: MediaCodec? = null
         private var audioDec: MediaCodec? = null
         private var track: AudioTrack? = null
@@ -132,6 +155,7 @@ class Receiver(
 
         fun close() {
             alive = false
+            keyOut.shutdown()
             try { sock.close() } catch (_: Exception) { }
         }
 
@@ -150,6 +174,8 @@ class Receiver(
                 val w = header.optInt("w", 1920)
                 val h = header.optInt("h", 1080)
                 val fps = header.optInt("fps", 60)
+                remote = header.optBoolean("remote", false)
+                avOffsetNs = header.optLong("av", 0) * 1_000_000L
                 val mime = if (header.optString("codec", "avc") == "hevc") Caps.hevcMime else Caps.avcMime
                 val apk = header.optString("apk", "")
                 if (apk.isNotEmpty() && header.optLong("vc", 0) > myVersion) events.onUpdateAvailable(apk)
@@ -311,6 +337,7 @@ class Receiver(
             val pcm = ArrayDeque<Pair<Long, ByteArray>>()
             var written = 0L
             val outputLatency = 40_000_000L
+            val ats = android.media.AudioTimestamp()
             while (alive) {
                 val pkt = try { audioIn.poll(4, TimeUnit.MILLISECONDS) } catch (e: Exception) { null }
                 try {
@@ -344,10 +371,15 @@ class Receiver(
                 }
                 while (pcm.isNotEmpty()) {
                     val (pts, a) = pcm.first()
-                    val head = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                    val buffered = (written - head).coerceAtLeast(0) * 1_000_000_000L / 48_000
-                    val heardAt = System.nanoTime() + buffered + outputLatency
-                    val at = pts + off
+                    // When would a sample written now actually come out of the TV's speakers?
+                    // The audio timestamp includes the real output delay (HDMI, TV processing, soundbar).
+                    val heardAt = if (written > 0 && t.getTimestamp(ats) && ats.framePosition > 0) {
+                        ats.nanoTime + (written - ats.framePosition) * 1_000_000_000L / 48_000
+                    } else {
+                        val head = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                        System.nanoTime() + (written - head).coerceAtLeast(0) * 1_000_000_000L / 48_000 + outputLatency
+                    }
+                    val at = pts + off + avOffsetNs
                     if (at < heardAt - 80_000_000L) { pcm.removeFirst(); continue } // too late: skip
                     if (at > heardAt + 15_000_000L) break                          // early: wait
                     val n = t.write(a, 0, a.size, AudioTrack.WRITE_NON_BLOCKING)

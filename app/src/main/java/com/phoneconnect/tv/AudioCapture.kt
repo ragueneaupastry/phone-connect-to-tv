@@ -17,6 +17,9 @@ import kotlin.concurrent.thread
 class AudioCapture private constructor(private val record: AudioRecord, private val codec: MediaCodec) {
 
     @Volatile private var running = false
+    /** Recent loudness (0..1), used to check that muting the phone does not silence the capture. */
+    @Volatile var level = 0f
+        private set
     private var worker: Thread? = null
 
     companion object {
@@ -46,7 +49,7 @@ class AudioCapture private constructor(private val record: AudioRecord, private 
                 if (rec.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("record")
                 val af = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 2).apply {
                     setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                    setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
+                    setInteger(MediaFormat.KEY_BIT_RATE, 256_000)
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
                 }
                 enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
@@ -72,13 +75,38 @@ class AudioCapture private constructor(private val record: AudioRecord, private 
         val info = MediaCodec.BufferInfo()
         var samples = 0L
         var basePts = -1L
+        val ts = android.media.AudioTimestamp()
+        var lastTsCheck = 0L
         while (running) {
             val n = try { record.read(buf, 0, buf.size) } catch (e: Exception) { -1 }
             if (n > 0) {
                 val frames = n / 4
                 if (basePts < 0) basePts = System.nanoTime() / 1000 - frames * 1_000_000L / RATE
+                // Keep the audio clock locked to the system clock (same clock as the video):
+                // without this, tiny clock differences add up and sound drifts away from the picture during long films.
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastTsCheck > 500) {
+                    lastTsCheck = nowMs
+                    try {
+                        if (record.getTimestamp(ts, android.media.AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS) {
+                            // exact capture time of sample #samples
+                            val exact = ts.nanoTime / 1000 + (samples - ts.framePosition) * 1_000_000L / RATE
+                            val predicted = basePts + samples * 1_000_000L / RATE
+                            val err = exact - predicted
+                            // big jump (capture restarted): re-anchor; small error: correct gently (inaudible)
+                            basePts += if (kotlin.math.abs(err) > 80_000) err else err / 8
+                        }
+                    } catch (_: Exception) { }
+                }
                 val pts = basePts + samples * 1_000_000L / RATE
                 samples += frames
+                var sum = 0.0
+                var i = 0
+                while (i + 1 < n) {
+                    val v = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
+                    sum += v.toDouble() * v; i += 8
+                }
+                level = (level * 0.8f + 0.2f * (kotlin.math.sqrt(sum / maxOf(1, n / 8)) / 32768.0).toFloat())
                 try {
                     val idx = codec.dequeueInputBuffer(10_000)
                     if (idx >= 0) {

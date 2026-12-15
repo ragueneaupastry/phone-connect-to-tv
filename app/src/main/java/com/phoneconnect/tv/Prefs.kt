@@ -17,6 +17,8 @@ object Prefs {
     private val _audio = mutableStateOf(true)
     private val _auto = mutableStateOf(false)
     private val _keepOn = mutableStateOf(true)
+    private val _mutePhone = mutableStateOf(true)
+    private val _avOffset = mutableIntStateOf(0)
 
     fun load(ctx: Context) {
         if (sp != null) return
@@ -30,6 +32,8 @@ object Prefs {
         _audio.value = p.getBoolean("audio", true)
         _auto.value = p.getBoolean("auto", false)
         _keepOn.value = p.getBoolean("keepOn", true)
+        _mutePhone.value = p.getBoolean("mutePhone", true)
+        _avOffset.intValue = p.getInt("avOffset", 0)
     }
 
     private fun put(k: String, v: Int) { sp?.edit()?.putInt(k, v)?.apply() }
@@ -43,6 +47,9 @@ object Prefs {
     var landscape: Int get() = _landscape.intValue; set(v) { _landscape.intValue = v; put("landscape", v) }
     var audio: Boolean get() = _audio.value; set(v) { _audio.value = v; put("audio", v) }
     var autoConnect: Boolean get() = _auto.value; set(v) { _auto.value = v; put("auto", v) }
+    var mutePhone: Boolean get() = _mutePhone.value; set(v) { _mutePhone.value = v; put("mutePhone", v) }
+    /** Extra audio delay on the TV in ms (positive = sound later), e.g. for a soundbar. */
+    var avOffset: Int get() = _avOffset.intValue; set(v) { _avOffset.intValue = v.coerceIn(-200, 300); put("avOffset", _avOffset.intValue) }
     var keepScreenOn: Boolean get() = _keepOn.value; set(v) { _keepOn.value = v; put("keepOn", v) }
 
     class Preset(val resIndex: Int, val fps: Int, val bitrate: Int)

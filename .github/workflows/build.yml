@@ -40,14 +40,15 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.3.${{ github.run_number }}
-          name: Phone Connect 3.3 (build ${{ github.run_number }})
+          tag_name: v3.4.${{ github.run_number }}
+          name: Phone Connect 3.4 (build ${{ github.run_number }})
           body: |
-            **Phone Connect 3.3**
+            **Phone Connect 3.4**
 
-            - Couleurs fidèles : calibration automatique de l'encodeur vidéo de votre téléphone (une seule fois), la TV reçoit exactement les couleurs HD standard.
-            - Nouveau mode couleurs « Comme le tél. » (par défaut) : le même éclat que l'écran du téléphone.
-            - Image plus détaillée : débits plus élevés et netteté adaptative renforcée.
-            - Mise à jour TV : rien à faire (la partie TV ne change pas).
+            - Synchro son/image exacte, même sur un film de 3 h (horloge audio verrouillée, délai réel de sortie audio de la TV mesuré).
+            - Son branché automatiquement sur la TV, téléphone coupé (vérifié automatiquement, volume rétabli à la fin).
+            - Réglage fin de la synchro pour les barres de son.
+            - Télécommande de la TV : pointeur, OK, Retour, défilement, lecture/pause sur le téléphone.
+            - TV : appuyez sur OK quand elle propose la mise à jour.
           files: PhoneConnectToTV.apk
           make_latest: true
