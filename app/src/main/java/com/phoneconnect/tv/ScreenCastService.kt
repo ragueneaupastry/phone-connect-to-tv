@@ -114,6 +114,7 @@ class ScreenCastService : Service() {
                 thread(name = "pctv-connect") {
                     try {
                         s.connect()
+                        try { ColorCalibrator.prepare(this) } catch (_: Exception) { }
                         main.post {
                             if (!isRunning) { s.close(); return@post }
                             try {
@@ -132,7 +133,15 @@ class ScreenCastService : Service() {
                 }
             } else {
                 StreamServer.start(this)
-                startCapture(mp, direct = false, deviceName = name)
+                thread(name = "pctv-prepare") {
+                    try { ColorCalibrator.prepare(this) } catch (_: Exception) { }
+                    main.post {
+                        if (!isRunning) return@post
+                        try { startCapture(mp, direct = false, deviceName = name) } catch (e: Exception) {
+                            CastManager.reportError("Capture impossible : ${e.message}"); stopSelf()
+                        }
+                    }
+                }
             }
             isRunning = true
         } catch (e: Exception) {
@@ -196,7 +205,8 @@ class ScreenCastService : Service() {
 
         val src = sourceSize()
         curSrc = src
-        val r = GlRenderer(surface, enc.width, enc.height, enc.fps, Prefs.portrait, Prefs.landscape == 0, Prefs.vivid)
+        val r = GlRenderer(surface, enc.width, enc.height, enc.fps, Prefs.portrait, Prefs.landscape == 0, Prefs.colorMode)
+        r.setColorCorrection(ColorCalibrator.cached(this, enc.encoderName, enc.mime, enc.colorTags))
         r.start(src.first, src.second)
         renderer = r
         virtualDisplay = mp.createVirtualDisplay(

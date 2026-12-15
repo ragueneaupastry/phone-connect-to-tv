@@ -12,7 +12,10 @@ object EncoderFactory {
     const val AVC = MediaFormat.MIMETYPE_VIDEO_AVC
     const val HEVC = MediaFormat.MIMETYPE_VIDEO_HEVC
 
-    class Result(val codec: MediaCodec, val mime: String, val width: Int, val height: Int, val fps: Int, val bitrate: Int) {
+    class Result(
+        val codec: MediaCodec, val mime: String, val width: Int, val height: Int, val fps: Int, val bitrate: Int,
+        val encoderName: String = "", val colorTags: Boolean = false,
+    ) {
         val codecName get() = if (mime == HEVC) "HEVC" else "H.264"
     }
 
@@ -39,11 +42,20 @@ object EncoderFactory {
 
     /** HEVC gives the same picture at ~40 % less data, so it is used for high resolutions. */
     fun autoBitrate(mime: String, w: Int, h: Int, fps: Int): Int {
-        val k = if (mime == HEVC) 0.065 else 0.11
-        return (w.toLong() * h * fps * k).toLong().coerceIn(6_000_000L, 45_000_000L).toInt()
+        val k = if (mime == HEVC) 0.08 else 0.13
+        return (w.toLong() * h * fps * k).toLong().coerceIn(8_000_000L, 50_000_000L).toInt()
     }
 
     fun hasEncoder(mime: String): Boolean = findEncoder(mime) != null
+
+    fun encoderName(mime: String): String? = findEncoder(mime)?.name
+
+    /** Same colour pipeline as the real encoder, small size, for the colour measurement. */
+    fun calibrationFormat(mime: String, w: Int, h: Int, colorTags: Boolean): MediaFormat? {
+        val info = findEncoder(mime) ?: return null
+        val caps = try { info.getCapabilitiesForType(mime) } catch (e: Exception) { return null }
+        return format(mime, w, h, 30, 4_000_000, -1, caps, 1f, false, colorTags)
+    }
 
     /** Exact configuration or null — never silently changes size or frame rate. */
     fun tryCreate(mime: String, w: Int, h: Int, fps: Int, bitrate: Int, iFrameSec: Float, lowLatency: Boolean): Result? {
@@ -65,7 +77,7 @@ object EncoderFactory {
                     c = MediaCodec.createByCodecName(info.name)
                     c.configure(format(mime, w, h, fps, br, profile, caps, iFrameSec, lowLatency, colorTags),
                         null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                    return Result(c, mime, w, h, fps, br)
+                    return Result(c, mime, w, h, fps, br, info.name, colorTags)
                 } catch (e: Exception) {
                     try { c?.release() } catch (_: Exception) { }
                 }

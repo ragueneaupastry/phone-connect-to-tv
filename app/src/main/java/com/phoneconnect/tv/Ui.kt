@@ -156,7 +156,7 @@ private fun ConnectScreen(a: UiActions, settings: () -> Unit, install: () -> Uni
             Group(Modifier.clickable(onClick = settings)) {
                 InfoRow("Qualité", Prefs.qualityNames[Prefs.quality.coerceIn(0, 3)] + " · " + Prefs.qualityLabel(selected?.direct ?: true))
                 Divider()
-                InfoRow("Couleurs", if (Prefs.vivid) "Vives" else "Naturelles")
+                InfoRow("Couleurs", Prefs.colorNames[Prefs.colorMode.coerceIn(0, 2)])
                 Divider()
                 InfoRow("Son", if (Prefs.audio && Build.VERSION.SDK_INT >= 29) "Sur la TV" else "Sur le téléphone")
                 Divider()
@@ -322,9 +322,9 @@ private fun SettingsScreen(a: UiActions, back: () -> Unit, install: () -> Unit) 
             Divider()
             Column(Modifier.padding(16.dp)) {
                 Text("Couleurs", style = Type.Row)
-                Text("Vives : couleurs plus riches et image plus nette, sans dénaturer les visages.", style = Type.Meta)
+                Text("« Comme le tél. » reproduit l'éclat des écrans de téléphone. Les couleurs sont aussi calibrées automatiquement pour votre téléphone (une fois, à la première connexion).", style = Type.Meta)
                 Spacer(Modifier.height(12.dp))
-                Segmented(listOf("Naturelles", "Vives"), if (Prefs.vivid) 1 else 0) { Prefs.vivid = it == 1 }
+                Segmented(Prefs.colorNames, Prefs.colorMode.coerceIn(0, 2)) { Prefs.colorMode = it }
             }
             Divider()
             Column(Modifier.padding(16.dp)) {
@@ -336,7 +336,7 @@ private fun SettingsScreen(a: UiActions, back: () -> Unit, install: () -> Unit) 
             Divider()
             Column(Modifier.padding(16.dp)) {
                 Text("Téléphone à la verticale", style = Type.Row)
-                Text("Comment remplir les côtés de la TV.", style = Type.Meta)
+                Text("Comment remplir les côtés de la TV. Astuce : en vertical, « Ultra 4K » garde nettement plus de détails.", style = Type.Meta)
                 Spacer(Modifier.height(12.dp))
                 Segmented(listOf("Fond flouté", "Bandes noires"), Prefs.portrait) { Prefs.portrait = it }
             }

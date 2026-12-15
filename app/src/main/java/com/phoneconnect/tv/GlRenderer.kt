@@ -34,8 +34,17 @@ class GlRenderer(
     private val fps: Int,
     private val portraitMode: Int, // 0 blur, 1 bars, 2 zoom
     private val landscapeFill: Boolean = true,
-    private val vivid: Boolean = true,
+    private val colorMode: Int = 2, // 0 natural, 1 vivid, 2 like the phone
 ) {
+    @Volatile private var colorM = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+    @Volatile private var colorO = floatArrayOf(0f, 0f, 0f)
+
+    /** Correction measured by [ColorCalibrator] (12 floats) so the TV gets exact BT.709 colours. */
+    fun setColorCorrection(c: FloatArray?) {
+        if (c == null || c.size != 12) return
+        colorM = c.copyOfRange(0, 9); colorO = c.copyOfRange(9, 12)
+    }
+
     lateinit var inputSurface: Surface
         private set
 
@@ -152,7 +161,7 @@ class GlRenderer(
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
             val c = cover(srcAspect, fboW, fboH)
             GLES20.glViewport(c[0], c[1], c[2], c[3])
-            drawOes(0f, false)
+            drawOes(0f, 0)
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, outW, outH)
             drawBlur()
@@ -167,8 +176,8 @@ class GlRenderer(
         GLES20.glViewport(r[0], r[1], r[2], r[3])
         // Sharpen a little more when the picture is enlarged (e.g. phone → 4K TV).
         val scale = r[2].toFloat() / sw
-        val sharp = when { scale > 1.25f -> 0.45f; scale > 0.95f -> 0.25f; else -> 0.12f }
-        drawOes(sharp, vivid)
+        val sharp = when { scale > 1.25f -> 0.5f; scale > 0.95f -> 0.3f; else -> 0.18f }
+        drawOes(sharp, colorMode)
     }
 
     private fun fit(a: Float, w: Int, h: Int): IntArray {
@@ -187,7 +196,7 @@ class GlRenderer(
         }
     }
 
-    private fun drawOes(sharp: Float, vividOn: Boolean) {
+    private fun drawOes(sharp: Float, mode: Int) {
         GLES20.glUseProgram(oesProgram)
         bindQuad(oesProgram, texMatrix)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -195,7 +204,9 @@ class GlRenderer(
         GLES20.glUniform1i(GLES20.glGetUniformLocation(oesProgram, "sTex"), 0)
         GLES20.glUniform2f(GLES20.glGetUniformLocation(oesProgram, "uTexel"), 1f / srcW, 1f / srcH)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(oesProgram, "uSharp"), sharp)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(oesProgram, "uVivid"), if (vividOn) 1f else 0f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(oesProgram, "uVivid"), mode.toFloat())
+        GLES20.glUniformMatrix3fv(GLES20.glGetUniformLocation(oesProgram, "uCm"), 1, false, colorM, 0)
+        GLES20.glUniform3f(GLES20.glGetUniformLocation(oesProgram, "uCo"), colorO[0], colorO[1], colorO[2])
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
@@ -336,6 +347,8 @@ uniform samplerExternalOES sTex;
 uniform vec2 uTexel;
 uniform float uSharp;
 uniform float uVivid;
+uniform mat3 uCm;
+uniform vec3 uCo;
 void main() {
   vec3 c = texture2D(sTex, vTex).rgb;
   if (uSharp > 0.0) {
@@ -348,13 +361,18 @@ void main() {
   }
   if (uVivid > 0.0) {
     // Vibrance: lifts dull colours, leaves already-saturated colours and skin tones mostly untouched.
+    // Mode 2 ("like the phone") adds the global saturation lift that phone screens apply.
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-    c = mix(vec3(l), c, 1.0 + 0.28 * (1.0 - sat));
+    float base = uVivid > 1.5 ? 1.14 : 1.0;
+    c = mix(vec3(l), c, base + 0.28 * (1.0 - sat));
     // Gentle S-curve for depth without crushing blacks or clipping whites.
     c = clamp(c, 0.0, 1.0);
-    c = c + 0.08 * (c - 0.5) * (1.0 - abs(2.0 * c - 1.0));
+    float k = uVivid > 1.5 ? 0.11 : 0.08;
+    c = c + k * (c - 0.5) * (1.0 - abs(2.0 * c - 1.0));
   }
+  // Exact colours on the TV: compensates this phone's encoder colour conversion (measured once).
+  c = uCm * clamp(c, 0.0, 1.0) + uCo;
   gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }"""
         private const val FS_OES_PLAIN = """#extension GL_OES_EGL_image_external : require
