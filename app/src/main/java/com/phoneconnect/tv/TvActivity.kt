@@ -46,6 +46,48 @@ class TvActivity : ComponentActivity() {
     @Volatile private var surface: Surface? = null
     private var receiver: Receiver? = null
 
+    private var surfaceView: SurfaceView? = null
+
+    @Suppress("DEPRECATION")
+    private fun currentDisplay(): android.view.Display? =
+        if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay
+
+    /** Highest refresh rate available at the TV's current resolution. */
+    private fun maxHz(): Int = try {
+        val d = currentDisplay()!!
+        val cur = d.mode
+        d.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .maxOf { it.refreshRate }.toInt()
+    } catch (e: Exception) { 60 }
+
+    /**
+     * Matches the TV's refresh rate to the stream (e.g. a TV left at 50 Hz shows a 60 i/s stream
+     * with judder; 120 i/s needs a 120 Hz mode). Only switches when needed (it can blink once).
+     */
+    private fun applyFrameRate(fps: Int) {
+        try {
+            val d = currentDisplay() ?: return
+            val cur = d.mode
+            val same = d.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            fun fits(rate: Float) = kotlin.math.abs(rate - fps) < 1f || kotlin.math.abs(rate - fps * 2) < 1f
+            if (fits(cur.refreshRate)) return
+            val best = same.filter { kotlin.math.abs(it.refreshRate - fps) < 1f }.firstOrNull()
+                ?: same.filter { kotlin.math.abs(it.refreshRate - fps * 2) < 1f }.firstOrNull() ?: return
+            window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+            if (Build.VERSION.SDK_INT >= 30) {
+                surfaceView?.holder?.surface?.let { if (it.isValid) it.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
+            }
+        } catch (_: Exception) { }
+    }
+
+    private fun restoreFrameRate() {
+        try {
+            if (window.attributes.preferredDisplayModeId != 0) {
+                window.attributes = window.attributes.apply { preferredDisplayModeId = 0 }
+            }
+        } catch (_: Exception) { }
+    }
+
     private val tvName: String by lazy {
         (try { Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) } catch (_: Exception) { null })
             ?.takeIf { it.isNotBlank() } ?: Build.MODEL ?: "TV"
@@ -59,7 +101,7 @@ class TvActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
                     AndroidView(
                         factory = { ctx ->
-                            SurfaceView(ctx).apply {
+                            SurfaceView(ctx).also { surfaceView = it }.apply {
                                 holder.addCallback(object : SurfaceHolder.Callback {
                                     override fun surfaceCreated(h: SurfaceHolder) { surface = h.surface }
                                     override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) { surface = h.surface }
@@ -86,14 +128,16 @@ class TvActivity : ComponentActivity() {
         val r = Receiver(this, tvName, { surface }, object : Receiver.Events {
             override fun onConnecting(phone: String, w: Int, h: Int) = runOnUiThread { this@TvActivity.phone = phone; phase = 1 }
             override fun onFirstFrame() = runOnUiThread { phase = 2 }
-            override fun onEnded() = runOnUiThread { phase = 0 }
+            override fun onEnded() = runOnUiThread { phase = 0; restoreFrameRate() }
+            override fun onFormat(w: Int, h: Int, fps: Int) = runOnUiThread { applyFrameRate(fps) }
             override fun onUpdateAvailable(url: String) = runOnUiThread { updateUrl = url; updateState = "" }
-        })
+        }, maxHz())
         r.start()
         receiver = r
     }
 
     override fun onStop() {
+        restoreFrameRate()
         receiver?.stop()
         receiver = null
         phase = 0

@@ -35,17 +35,19 @@ class Receiver(
     private val deviceName: String,
     private val surfaceProvider: () -> Surface?,
     private val events: Events,
+    private val maxHz: Int = 60,
 ) {
     interface Events {
         fun onConnecting(phone: String, w: Int, h: Int)
         fun onFirstFrame()
         fun onEnded()
         fun onUpdateAvailable(url: String)
+        fun onFormat(w: Int, h: Int, fps: Int) {}
     }
 
     companion object {
         const val PORT = 8770
-        const val RX_VERSION = 2
+        const val RX_VERSION = 3
     }
 
     @Volatile private var running = false
@@ -96,6 +98,13 @@ class Receiver(
             serviceName = deviceName
             serviceType = TvAppDiscovery.SERVICE_TYPE
             port = PORT
+            // Announce what this TV can decode/display, so the phone can pick 4K / HEVC / 120 i/s by itself.
+            try {
+                setAttribute("rx", RX_VERSION.toString())
+                setAttribute("hevc", Caps.decodeCaps(Caps.hevcMime))
+                setAttribute("avc", Caps.decodeCaps(Caps.avcMime))
+                setAttribute("hz", maxHz.toString())
+            } catch (_: Exception) { }
         }
         val l = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {}
@@ -140,9 +149,12 @@ class Receiver(
 
                 val w = header.optInt("w", 1920)
                 val h = header.optInt("h", 1080)
+                val fps = header.optInt("fps", 60)
+                val mime = if (header.optString("codec", "avc") == "hevc") Caps.hevcMime else Caps.avcMime
                 val apk = header.optString("apk", "")
                 if (apk.isNotEmpty() && header.optLong("vc", 0) > myVersion) events.onUpdateAvailable(apk)
                 events.onConnecting(header.optString("name", "Téléphone"), w, h)
+                events.onFormat(w, h, fps)
 
                 var surface: Surface? = null
                 val deadline = System.currentTimeMillis() + 3000
@@ -151,7 +163,7 @@ class Receiver(
                     if (surface == null) Thread.sleep(20)
                 }
                 if (surface == null) throw IllegalStateException("no surface")
-                val dec = createVideoDecoder(w, h, surface)
+                val dec = createVideoDecoder(mime, w, h, fps, surface)
                 video = dec
                 thread(name = "pctv-rx-video") { videoOut(dec) }
 
@@ -190,12 +202,12 @@ class Receiver(
             }
         }
 
-        private fun createVideoDecoder(w: Int, h: Int, surface: Surface): MediaCodec {
-            val mime = MediaFormat.MIMETYPE_VIDEO_AVC
+        private fun createVideoDecoder(mime: String, w: Int, h: Int, fps: Int, surface: Surface): MediaCodec {
             for (attempt in 0..1) {
                 val c = MediaCodec.createDecoderByType(mime)
                 try {
                     val f = MediaFormat.createVideoFormat(mime, w, h)
+                    f.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                     if (attempt == 0) {
                         if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                         f.setInteger(MediaFormat.KEY_PRIORITY, 0)

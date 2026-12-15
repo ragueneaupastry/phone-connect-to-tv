@@ -11,7 +11,11 @@ import androidx.compose.runtime.mutableStateListOf
 object TvAppDiscovery {
     const val SERVICE_TYPE = "_pctv._tcp."
 
-    data class AppTv(val name: String, val host: String, val port: Int)
+    /** rx: receiver version; hevc/avc: "3840x2160@60,..." decode caps; hz: max display refresh. Old TV apps announce none. */
+    data class AppTv(
+        val name: String, val host: String, val port: Int,
+        val rx: Int = 0, val hevc: String = "", val avc: String = "", val hz: Int = 60,
+    )
 
     val devices = mutableStateListOf<AppTv>()
 
@@ -69,11 +73,17 @@ object TvAppDiscovery {
                 override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                     @Suppress("DEPRECATION")
                     val host = serviceInfo.host?.hostAddress
+                    val attrs = try { serviceInfo.attributes } catch (e: Exception) { emptyMap<String, ByteArray>() }
+                    fun a(k: String) = attrs[k]?.let { String(it, Charsets.UTF_8) } ?: ""
+                    val tv = if (host != null) AppTv(
+                        serviceInfo.serviceName, host, serviceInfo.port,
+                        rx = a("rx").toIntOrNull() ?: 0, hevc = a("hevc"), avc = a("avc"), hz = a("hz").toIntOrNull() ?: 60,
+                    ) else null
                     main.post {
                         resolving = false
-                        if (host != null) {
-                            devices.removeAll { it.name == serviceInfo.serviceName }
-                            devices.add(AppTv(serviceInfo.serviceName, host, serviceInfo.port))
+                        if (tv != null) {
+                            devices.removeAll { it.name == tv.name }
+                            devices.add(tv)
                         }
                         next()
                     }

@@ -40,14 +40,15 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.${{ github.run_number }}
-          name: Phone Connect 3.1 (build ${{ github.run_number }})
+          tag_name: v3.2.${{ github.run_number }}
+          name: Phone Connect 3.2 (build ${{ github.run_number }})
           body: |
-            **Phone Connect 3.1**
+            **Phone Connect 3.2**
 
-            - Fluidité : plus de retard qui s'accumule ni d'accélérations pour rattraper (contrôle du délai réseau, débit adaptatif).
-            - 60 i/s réguliers, horodatage exact de chaque image.
-            - Paysage : l'image remplit automatiquement toute la TV.
-            - App TV (facultatif) : tampon anti-saccades, son synchronisé, et mises à jour automatiques depuis le téléphone.
+            - Jusqu'à la 4K en HEVC (H.265) : même fluidité, image bien plus fine.
+            - 120 i/s quand le téléphone, la TV et son affichage le permettent.
+            - Couleurs exactes (BT.709) + mode « Vives » et netteté adaptative.
+            - La TV s'adapte toute seule à la fréquence du flux (fini les saccades 50/60 Hz).
+            - TV déjà en 3.1 : appuyez sur OK quand la TV propose la mise à jour.
           files: PhoneConnectToTV.apk
           make_latest: true

@@ -9,7 +9,9 @@ import androidx.compose.runtime.mutableStateOf
 object Prefs {
     private var sp: SharedPreferences? = null
 
-    private val _quality = mutableIntStateOf(1)   // 0 = Fluide, 1 = Auto, 2 = Max
+    private val _quality = mutableIntStateOf(1)   // 0 = Fluide 720p, 1 = Auto 1080p, 2 = Max 1440p, 3 = Ultra 4K
+    private val _fps120 = mutableStateOf(false)
+    private val _vivid = mutableStateOf(true)
     private val _portrait = mutableIntStateOf(0)  // 0 = fond flouté, 1 = bandes noires
     private val _landscape = mutableIntStateOf(0) // 0 = plein écran (recadré), 1 = image entière
     private val _audio = mutableStateOf(true)
@@ -21,6 +23,8 @@ object Prefs {
         val p = ctx.applicationContext.getSharedPreferences("settings3", Context.MODE_PRIVATE)
         sp = p
         _quality.intValue = p.getInt("quality", 1)
+        _fps120.value = p.getBoolean("fps120", false)
+        _vivid.value = p.getBoolean("vivid", true)
         _portrait.intValue = p.getInt("portrait", 0)
         _landscape.intValue = p.getInt("landscape", 0)
         _audio.value = p.getBoolean("audio", true)
@@ -32,6 +36,8 @@ object Prefs {
     private fun put(k: String, v: Boolean) { sp?.edit()?.putBoolean(k, v)?.apply() }
 
     var quality: Int get() = _quality.intValue; set(v) { _quality.intValue = v; put("quality", v) }
+    var fps120: Boolean get() = _fps120.value; set(v) { _fps120.value = v; put("fps120", v) }
+    var vivid: Boolean get() = _vivid.value; set(v) { _vivid.value = v; put("vivid", v) }
     var portrait: Int get() = _portrait.intValue; set(v) { _portrait.intValue = v; put("portrait", v) }
     var landscape: Int get() = _landscape.intValue; set(v) { _landscape.intValue = v; put("landscape", v) }
     var audio: Boolean get() = _audio.value; set(v) { _audio.value = v; put("audio", v) }
@@ -44,17 +50,21 @@ object Prefs {
     fun preset(direct: Boolean): Preset = if (direct) when (quality) {
         0 -> Preset(0, 60, 6_000_000)
         2 -> Preset(2, 60, 20_000_000)
+        3 -> Preset(2, 60, 20_000_000) // old TV apps: 4K needs the updated TV app (HEVC)
         else -> Preset(1, 60, 12_000_000)
     } else when (quality) {
         0 -> Preset(0, 30, 3_500_000)
-        2 -> Preset(1, 60, 10_000_000)
+        2, 3 -> Preset(1, 60, 10_000_000)
         else -> Preset(1, 30, 6_000_000)
     }
 
+    val qualityNames = listOf("Fluide", "Auto", "Max", "Ultra 4K")
+
     fun qualityLabel(direct: Boolean = true): String {
         val p = preset(direct)
-        val res = listOf("720p", "1080p", "1440p")[p.resIndex]
-        return "$res · ${p.fps} i/s"
+        if (!direct) return listOf("720p", "1080p", "1440p")[p.resIndex] + " · ${p.fps} i/s"
+        val res = listOf("720p", "1080p", "1440p", "4K")[quality.coerceIn(0, 3)]
+        return "$res · ${if (fps120) 120 else 60} i/s"
     }
 }
 
@@ -68,4 +78,5 @@ object LiveStats {
     @Volatile var direct = false
     @Volatile var delayMs = 0
     @Volatile var rxVersion = 0
+    @Volatile var codec = ""
 }

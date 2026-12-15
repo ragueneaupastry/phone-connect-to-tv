@@ -34,6 +34,7 @@ class GlRenderer(
     private val fps: Int,
     private val portraitMode: Int, // 0 blur, 1 bars, 2 zoom
     private val landscapeFill: Boolean = true,
+    private val vivid: Boolean = true,
 ) {
     lateinit var inputSurface: Surface
         private set
@@ -151,7 +152,7 @@ class GlRenderer(
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
             val c = cover(srcAspect, fboW, fboH)
             GLES20.glViewport(c[0], c[1], c[2], c[3])
-            drawOes()
+            drawOes(0f, false)
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, outW, outH)
             drawBlur()
@@ -164,7 +165,10 @@ class GlRenderer(
             else -> fit(srcAspect, outW, outH)
         }
         GLES20.glViewport(r[0], r[1], r[2], r[3])
-        drawOes()
+        // Sharpen a little more when the picture is enlarged (e.g. phone → 4K TV).
+        val scale = r[2].toFloat() / sw
+        val sharp = when { scale > 1.25f -> 0.45f; scale > 0.95f -> 0.25f; else -> 0.12f }
+        drawOes(sharp, vivid)
     }
 
     private fun fit(a: Float, w: Int, h: Int): IntArray {
@@ -183,12 +187,15 @@ class GlRenderer(
         }
     }
 
-    private fun drawOes() {
+    private fun drawOes(sharp: Float, vividOn: Boolean) {
         GLES20.glUseProgram(oesProgram)
         bindQuad(oesProgram, texMatrix)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(oesProgram, "sTex"), 0)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(oesProgram, "uTexel"), 1f / srcW, 1f / srcH)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(oesProgram, "uSharp"), sharp)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(oesProgram, "uVivid"), if (vividOn) 1f else 0f)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
@@ -237,7 +244,8 @@ class GlRenderer(
     private fun setupGl() {
         quadPos = floatBuffer(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
         quadTex = floatBuffer(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f))
-        oesProgram = program(VS, FS_OES)
+        // Safety net: if a GPU rejects the enhanced shader, fall back to the plain one (never breaks the stream).
+        oesProgram = try { program(VS, FS_OES) } catch (e: Exception) { program(VS, FS_OES_PLAIN) }
         blurProgram = program(VS, FS_BLUR)
 
         val t = IntArray(2)
@@ -300,6 +308,9 @@ class GlRenderer(
         GLES20.glAttachShader(p, shader(GLES20.GL_VERTEX_SHADER, vs))
         GLES20.glAttachShader(p, shader(GLES20.GL_FRAGMENT_SHADER, fs))
         GLES20.glLinkProgram(p)
+        val ok = IntArray(1)
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
+        check(ok[0] != 0) { "link: " + GLES20.glGetProgramInfoLog(p) }
         return p
     }
 
@@ -313,7 +324,40 @@ void main() {
   gl_Position = aPos;
   vTex = (uTexM * aTex).xy;
 }"""
+        // High precision is needed for exact pixel sampling at 1440p/4K (mediump blurs fine detail).
         private const val FS_OES = """#extension GL_OES_EGL_image_external : require
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 vTex;
+uniform samplerExternalOES sTex;
+uniform vec2 uTexel;
+uniform float uSharp;
+uniform float uVivid;
+void main() {
+  vec3 c = texture2D(sTex, vTex).rgb;
+  if (uSharp > 0.0) {
+    vec3 n = texture2D(sTex, vTex + vec2(uTexel.x, 0.0)).rgb
+           + texture2D(sTex, vTex - vec2(uTexel.x, 0.0)).rgb
+           + texture2D(sTex, vTex + vec2(0.0, uTexel.y)).rgb
+           + texture2D(sTex, vTex - vec2(0.0, uTexel.y)).rgb;
+    vec3 detail = c - n * 0.25;
+    c = clamp(c + clamp(detail, -0.08, 0.08) * uSharp * 2.0, 0.0, 1.0);
+  }
+  if (uVivid > 0.0) {
+    // Vibrance: lifts dull colours, leaves already-saturated colours and skin tones mostly untouched.
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    c = mix(vec3(l), c, 1.0 + 0.28 * (1.0 - sat));
+    // Gentle S-curve for depth without crushing blacks or clipping whites.
+    c = clamp(c, 0.0, 1.0);
+    c = c + 0.08 * (c - 0.5) * (1.0 - abs(2.0 * c - 1.0));
+  }
+  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}"""
+        private const val FS_OES_PLAIN = """#extension GL_OES_EGL_image_external : require
 precision mediump float;
 varying vec2 vTex;
 uniform samplerExternalOES sTex;

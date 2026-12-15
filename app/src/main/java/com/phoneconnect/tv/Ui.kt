@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
-data class ScreenItem(val id: String, val name: String, val direct: Boolean, val host: String? = null, val port: Int = 0)
+data class ScreenItem(val id: String, val name: String, val direct: Boolean, val host: String? = null, val port: Int = 0, val tv: TvAppDiscovery.AppTv? = null)
 
 class UiActions(
     val connect: (ScreenItem) -> Unit,
@@ -54,7 +54,7 @@ const val REPO_URL = "https://github.com/ragueneaupastry/phone-connect-to-tv"
 
 /** TVs running the app (direct link) first; Cast devices with the same name are hidden. */
 fun currentScreens(): List<ScreenItem> {
-    val app = TvAppDiscovery.devices.map { ScreenItem("app:" + it.name, it.name, true, it.host, it.port) }
+    val app = TvAppDiscovery.devices.map { ScreenItem("app:" + it.name, it.name, true, it.host, it.port, it) }
     val cast = CastManager.devices
         .filter { c -> app.none { it.name.equals(c.name, ignoreCase = true) } }
         .map { ScreenItem(it.id, it.name, false) }
@@ -154,7 +154,9 @@ private fun ConnectScreen(a: UiActions, settings: () -> Unit, install: () -> Uni
             Text("RÉGLAGES", style = Type.Overline)
             Spacer(Modifier.height(8.dp))
             Group(Modifier.clickable(onClick = settings)) {
-                InfoRow("Qualité", listOf("Fluide", "Auto", "Max")[Prefs.quality] + " · " + Prefs.qualityLabel(selected?.direct ?: true))
+                InfoRow("Qualité", Prefs.qualityNames[Prefs.quality.coerceIn(0, 3)] + " · " + Prefs.qualityLabel(selected?.direct ?: true))
+                Divider()
+                InfoRow("Couleurs", if (Prefs.vivid) "Vives" else "Naturelles")
                 Divider()
                 InfoRow("Son", if (Prefs.audio && Build.VERSION.SDK_INT >= 29) "Sur la TV" else "Sur le téléphone")
                 Divider()
@@ -241,7 +243,7 @@ private fun StreamScreen(a: UiActions, settings: () -> Unit) {
             Spacer(Modifier.height(26.dp))
             Group {
                 Row(Modifier.height(IntrinsicSize.Min)) {
-                    Stat("Résolution", if (LiveStats.height > 0 && !connecting) "${LiveStats.width}×${LiveStats.height}" else "—", Modifier.weight(1f))
+                    Stat("Résolution", if (LiveStats.height > 0 && !connecting) (if (LiveStats.height >= 2160) "4K" else "${LiveStats.height}p") + " · " + LiveStats.codec else "—", Modifier.weight(1f))
                     VLine()
                     Stat("Fluidité", if (LiveStats.fps > 0 && !connecting) "${LiveStats.fps} i/s" else "—", Modifier.weight(1f))
                 }
@@ -261,9 +263,13 @@ private fun StreamScreen(a: UiActions, settings: () -> Unit) {
                 Divider()
                 InfoRow("Vertical", if (Prefs.portrait == 0) "Fond flouté" else "Bandes noires")
             }
-            if (direct && !connecting && LiveStats.rxVersion == 1) {
+            if (direct && !connecting && LiveStats.rxVersion in 1..2) {
                 Spacer(Modifier.height(14.dp))
-                Notice("Facultatif : mettez à jour l'app de la TV (Réglages › Installer sur la TV) pour une image encore plus régulière. Ce sera la dernière fois : ensuite la TV se met à jour toute seule.", Brand.Ok)
+                Notice(
+                    if (LiveStats.rxVersion == 2) "Mise à jour TV disponible (4K, 120 i/s) : arrêtez la diffusion, puis appuyez sur OK sur la TV quand elle le propose."
+                    else "Facultatif : mettez à jour l'app de la TV (Réglages › Installer sur la TV) pour la 4K, les 120 i/s et une image plus régulière. Ensuite, la TV se mettra à jour toute seule.",
+                    Brand.Ok
+                )
             }
             Spacer(Modifier.height(18.dp))
             Text(
@@ -299,10 +305,26 @@ private fun SettingsScreen(a: UiActions, back: () -> Unit, install: () -> Unit) 
         Section("Image")
         Group {
             Column(Modifier.padding(16.dp)) {
-                Text("Qualité", style = Type.Row)
-                Text("Liaison directe : ${Prefs.qualityLabel(true)}  ·  Cast : ${Prefs.qualityLabel(false)}", style = Type.Meta)
+                Text("Résolution", style = Type.Row)
+                Text("Jusqu'à ${listOf("720p", "1080p", "1440p", "4K (3840×2160)")[Prefs.quality.coerceIn(0, 3)]}. " +
+                    "L'app choisit automatiquement le meilleur format que le téléphone et la TV gèrent tous les deux.", style = Type.Meta)
                 Spacer(Modifier.height(12.dp))
-                Segmented(listOf("Fluide", "Auto", "Max"), Prefs.quality) { Prefs.quality = it }
+                Segmented(Prefs.qualityNames, Prefs.quality) { Prefs.quality = it }
+            }
+            Divider()
+            Column(Modifier.padding(16.dp)) {
+                Text("Fluidité", style = Type.Row)
+                Text("120 i/s si l'écran du téléphone, la TV et son affichage le permettent ; sinon 60 i/s, sans perte. " +
+                    "Avec 120 i/s, la fluidité passe avant la résolution.", style = Type.Meta)
+                Spacer(Modifier.height(12.dp))
+                Segmented(listOf("60 i/s", "120 i/s"), if (Prefs.fps120) 1 else 0) { Prefs.fps120 = it == 1 }
+            }
+            Divider()
+            Column(Modifier.padding(16.dp)) {
+                Text("Couleurs", style = Type.Row)
+                Text("Vives : couleurs plus riches et image plus nette, sans dénaturer les visages.", style = Type.Meta)
+                Spacer(Modifier.height(12.dp))
+                Segmented(listOf("Naturelles", "Vives"), if (Prefs.vivid) 1 else 0) { Prefs.vivid = it == 1 }
             }
             Divider()
             Column(Modifier.padding(16.dp)) {

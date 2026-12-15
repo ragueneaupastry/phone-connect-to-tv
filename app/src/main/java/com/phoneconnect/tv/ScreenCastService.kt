@@ -40,6 +40,10 @@ class ScreenCastService : Service() {
         const val EXTRA_PORT = "port"
         const val EXTRA_ID = "id"
         const val EXTRA_NAME = "name"
+        const val EXTRA_RX = "rx"
+        const val EXTRA_HEVC = "hevc"
+        const val EXTRA_AVC = "avc"
+        const val EXTRA_HZ = "hz"
         const val ACTION_STOP = "com.phoneconnect.tv.STOP"
         private const val CHANNEL = "cast"
         @Volatile var isRunning = false
@@ -64,6 +68,10 @@ class ScreenCastService : Service() {
     private var targetBitrate = 0
     private var currentBitrate = 0
     private var quietSeconds = 0
+    private var tvRx = 0
+    private var tvHevc = ""
+    private var tvAvc = ""
+    private var tvHz = 60
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -86,6 +94,10 @@ class ScreenCastService : Service() {
         val port = intent.getIntExtra(EXTRA_PORT, 0)
         val id = intent.getStringExtra(EXTRA_ID) ?: ""
         val name = intent.getStringExtra(EXTRA_NAME) ?: "TV"
+        tvRx = intent.getIntExtra(EXTRA_RX, 0)
+        tvHevc = intent.getStringExtra(EXTRA_HEVC) ?: ""
+        tvAvc = intent.getStringExtra(EXTRA_AVC) ?: ""
+        tvHz = intent.getIntExtra(EXTRA_HZ, 60)
         try {
             Prefs.load(this)
             val mpm = getSystemService(MediaProjectionManager::class.java)
@@ -161,8 +173,8 @@ class ScreenCastService : Service() {
         var w = m.widthPixels
         var h = m.heightPixels
         val long = maxOf(w, h)
-        if (long > 2560) {
-            val s = 2560.0 / long
+        if (long > 3840) {
+            val s = 3840.0 / long
             w = (w * s).toInt(); h = (h * s).toInt()
         }
         return (w / 2 * 2) to (h / 2 * 2)
@@ -171,19 +183,20 @@ class ScreenCastService : Service() {
     private fun startCapture(mp: MediaProjection, direct: Boolean, deviceName: String) {
         val preset = Prefs.preset(direct)
         val iFrame = if (direct) 2f else 1f
-        // Direct: start at 70 % of the target and let the adaptive bitrate climb when the Wi‑Fi allows it.
-        val startBitrate = if (direct) (preset.bitrate * 0.7).toInt() else preset.bitrate
-        val enc = EncoderFactory.create(preset.resIndex, preset.fps, startBitrate, iFrame, lowLatency = direct)
+        val enc = if (direct && tvRx >= 3) negotiate()
+            ?: EncoderFactory.create(preset.resIndex, preset.fps, (preset.bitrate * 0.7).toInt(), iFrame, lowLatency = true)
+        else if (direct) EncoderFactory.create(preset.resIndex, preset.fps, (preset.bitrate * 0.7).toInt(), iFrame, lowLatency = true)
+        else EncoderFactory.create(preset.resIndex, preset.fps, preset.bitrate, iFrame)
         codec = enc.codec
         val surface = enc.codec.createInputSurface()
         encoderSurface = surface
         enc.codec.start()
-        targetBitrate = maxOf(enc.bitrate, preset.bitrate)
+        targetBitrate = if (direct) maxOf(enc.bitrate, (enc.bitrate / 0.7).toInt()) else enc.bitrate
         currentBitrate = enc.bitrate
 
         val src = sourceSize()
         curSrc = src
-        val r = GlRenderer(surface, enc.width, enc.height, enc.fps, Prefs.portrait, Prefs.landscape == 0)
+        val r = GlRenderer(surface, enc.width, enc.height, enc.fps, Prefs.portrait, Prefs.landscape == 0, Prefs.vivid)
         r.start(src.first, src.second)
         renderer = r
         virtualDisplay = mp.createVirtualDisplay(
@@ -207,7 +220,8 @@ class ScreenCastService : Service() {
             val ip = NetUtils.localIp()
             try { StreamServer.start(this) } catch (_: Exception) { }
             val header = JSONObject()
-                .put("v", 2).put("w", enc.width).put("h", enc.height).put("fps", enc.fps)
+                .put("v", 3).put("w", enc.width).put("h", enc.height).put("fps", enc.fps)
+                .put("codec", if (enc.mime == EncoderFactory.HEVC) "hevc" else "avc")
                 .put("audio", ac != null).put("name", Build.MODEL ?: "Téléphone")
                 .put("vc", vc).put("apk", if (ip != null) "http://$ip:${StreamServer.PORT}/tv.apk" else "")
                 .toString()
@@ -226,6 +240,7 @@ class ScreenCastService : Service() {
         LiveStats.audio = ac != null
         LiveStats.kbps = enc.bitrate / 1000
         LiveStats.direct = direct
+        LiveStats.codec = enc.codecName
 
         running = true
         drainThread = thread(name = "pctv-encoder") { drain(enc.codec, sink) }
@@ -247,6 +262,43 @@ class ScreenCastService : Service() {
         }
         dm.registerDisplayListener(l, main)
         displayListener = l
+    }
+
+    /** Max refresh rate of the phone screen (no point capturing 120 i/s on a 60 Hz phone). */
+    private fun phoneMaxHz(): Int = try {
+        getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            .supportedModes.maxOf { it.refreshRate }.toInt()
+    } catch (e: Exception) { 60 }
+
+    /**
+     * Picks the best format that the phone can encode AND the TV can decode and display:
+     * HEVC first (better quality per bit), resolution from the setting, 120 i/s only if the
+     * phone screen, the encoder, the TV decoder and the TV display all handle it.
+     */
+    private fun negotiate(): EncoderFactory.Result? {
+        val heights = listOf(720, 1080, 1440, 2160)
+        val want = Prefs.quality.coerceIn(0, 3)
+        val wantFps = if (Prefs.fps120 && phoneMaxHz() >= 100 && tvHz >= 100) 120 else 60
+        val codecs = buildList {
+            if (tvHevc.isNotEmpty() && EncoderFactory.hasEncoder(EncoderFactory.HEVC)) add(EncoderFactory.HEVC to Caps.parse(tvHevc))
+            add(EncoderFactory.AVC to (Caps.parse(tvAvc).ifEmpty { mapOf(720 to 60, 1080 to 60, 1440 to 60) }))
+        }
+        // When 120 i/s is asked, smoothness wins over resolution; otherwise resolution wins.
+        val fpsPasses = if (wantFps == 120) listOf(120, 60) else listOf(60)
+        for (fps in fpsPasses) {
+            for ((mime, tv) in codecs) {
+                for (i in want downTo 0) {
+                    val h = heights[i]
+                    if (mime == EncoderFactory.AVC && h > 1440) continue // 4K only with HEVC (keeps the Wi‑Fi load sane)
+                    val tvFps = tv[h] ?: continue
+                    if (tvFps < fps) continue
+                    val w = EncoderFactory.SIZES[i].first
+                    val br = EncoderFactory.autoBitrate(mime, w, h, fps)
+                    EncoderFactory.tryCreate(mime, w, h, fps, (br * 0.7).toInt(), 2f, lowLatency = true)?.let { return it }
+                }
+            }
+        }
+        return null
     }
 
     /**
@@ -319,9 +371,9 @@ class ScreenCastService : Service() {
                     val f = c.outputFormat
                     val sps = f.getByteBuffer("csd-0")
                     val pps = f.getByteBuffer("csd-1")
-                    if (sps != null && pps != null) {
+                    if (sps != null) {
                         val a = ByteArray(sps.remaining()); sps.get(a)
-                        val b = ByteArray(pps.remaining()); pps.get(b)
+                        val b = if (pps != null) ByteArray(pps.remaining()).also { pps.get(it) } else ByteArray(0)
                         sink.videoConfig(a + b)
                     }
                 } catch (_: Exception) { }

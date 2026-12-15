@@ -152,6 +152,12 @@ class MainActivity : ComponentActivity() {
             .putExtra(ScreenCastService.EXTRA_NAME, target.name)
         if (target.direct) {
             svc.putExtra(ScreenCastService.EXTRA_HOST, target.host).putExtra(ScreenCastService.EXTRA_PORT, target.port)
+            target.tv?.let { tv ->
+                svc.putExtra(ScreenCastService.EXTRA_RX, tv.rx)
+                    .putExtra(ScreenCastService.EXTRA_HEVC, tv.hevc)
+                    .putExtra(ScreenCastService.EXTRA_AVC, tv.avc)
+                    .putExtra(ScreenCastService.EXTRA_HZ, tv.hz)
+            }
             CastManager.directConnecting(target.id, target.name)
             ContextCompat.startForegroundService(this, svc)
         } else {
